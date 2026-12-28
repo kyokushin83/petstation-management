@@ -608,15 +608,17 @@ function syncHistoricalFixedCosts(){
 }
 
 // User-specified recurring common expenses. Record the stated amounts pending VAT evidence; never split them among PPP partners.
-const COMMON_MONTHLY_FIXED=[{key:'fire',category:'화재보험',amount:150000,match:/화재\s*보험/},{key:'tax',category:'세무사 비용',amount:165000,match:/세무사|세무\s*기장|기장료/}];
+const COMMON_MONTHLY_FIXED=[{key:'fire',category:'화재보험',amount:150000,vatType:VAT_EXCLUDED,match:/화재\s*보험/},{key:'tax',category:'세무사 비용',amount:350000,vatType:VAT_INCLUDED,match:/세무사|세무\s*기장|기장료/}];
 function commonFixedMatch(r,item,month=mo){return String(r.date||'').startsWith(month)&&!r.store&&(r.commonFixedKey===item.key||item.match.test(String(r.category||'')+' '+String(r.notes||'')))}
 function commonFixedRows(month=mo){return db.expenses.filter(r=>COMMON_MONTHLY_FIXED.some(item=>commonFixedMatch(r,item,month)))}
 function syncCommonMonthlyFixedCosts(){
  if(db.demo)return;db.migrations??={};db.migrations.commonFixedCostMonths??={};let done=db.migrations.commonFixedCostMonths,months=[...new Set([...Array.from({length:12},(_,i)=>'2026-'+String(i+1).padStart(2,'0')),...payhereSnapshots().map(s=>s.month).filter(m=>/^\d{4}-(0[1-9]|1[0-2])$/.test(m)&&m>='2026-01')])],changed=false;
- for(let month of months){if(done[month])continue;for(let item of COMMON_MONTHLY_FIXED){if(db.expenses.some(r=>commonFixedMatch(r,item,month)))continue;db.expenses.push({id:'COMMON-FIXED-'+month+'-'+item.key,date:month+'-01',store:'',category:item.category,amount:item.amount,vatType:VAT_UNKNOWN,commonFixedKey:item.key,notes:'펫스테이션 100% 월 고정비 · 사용자 지정 금액 (VAT 확인 전 원금 유지)'})}done[month]=true;changed=true}
- if(changed){history('펫스테이션 공통 월 고정비 반영 · 화재보험 150,000원, 세무사 비용 165,000원 (기존 기록 유지)');save()}
+ for(let month of months){if(done[month])continue;for(let item of COMMON_MONTHLY_FIXED){if(db.expenses.some(r=>commonFixedMatch(r,item,month)))continue;db.expenses.push({id:'COMMON-FIXED-'+month+'-'+item.key,date:month+'-01',store:'',category:item.category,amount:item.amount,vatType:item.vatType,commonFixedKey:item.key,notes:'펫스테이션 100% 월 고정비 · '+(item.key==='tax'?'결산 비용 포함 · VAT 포함 금액':'화재보험료 면세 · 납부액 전액')})}done[month]=true;changed=true}
+ db.migrations.commonFixedTax350Months??={};let revised=db.migrations.commonFixedTax350Months;
+ for(let month of months){if(revised[month])continue;for(let item of COMMON_MONTHLY_FIXED){let rows=db.expenses.filter(r=>commonFixedMatch(r,item,month));let r=rows.find(r=>r.commonFixedKey===item.key||r.id==='COMMON-FIXED-'+month+'-'+item.key)||(rows.length===1?rows[0]:null);if(!r)continue;let prev=item.key==='tax'?165000:150000;if(n(r.amount)===prev||n(r.amount)===item.amount){r.amount=item.amount;r.vatType=item.vatType;r.notes='펫스테이션 100% 월 고정비 · '+(item.key==='tax'?'결산 비용 포함 · VAT 포함 금액':'화재보험료 면세 · 납부액 전액');changed=true}}revised[month]=true;changed=true}
+ if(changed){history('펫스테이션 공통 월 고정비 · 화재보험 150,000원(면세), 세무사 비용 350,000원(VAT 포함, 결산 비용 포함)');save()}
 }
-function commonFixedCostPanel(){let rs=commonFixedRows();if(db.demo||!rs.length)return '';return card('펫스테이션 공통 고정비',table(['항목','결제액','손익 반영액'],rs.map(r=>[esc(r.category),w(r.amount),w(expenseNet(r))]).concat([['<b>합계</b>','<b>'+w(rs.reduce((a,r)=>a+n(r.amount),0))+'</b>','<b>'+w(expenseNetSum(rs))+'</b>']]))+'<div class="sub">펫스테이션 100% 부담 · VAT 미확인 비용은 원금 유지</div>',b('비용 수정','go(\'expenses\')'))}
+function commonFixedCostPanel(){let rs=commonFixedRows();if(db.demo||!rs.length)return '';return card('펫스테이션 공통 고정비',table(['항목','결제액','손익 반영액'],rs.map(r=>[esc(r.category),w(r.amount),w(expenseNet(r))]).concat([['<b>합계</b>','<b>'+w(rs.reduce((a,r)=>a+n(r.amount),0))+'</b>','<b>'+w(expenseNetSum(rs))+'</b>']]))+'<div class="sub">펫스테이션 100% 부담 · 화재보험료 면세 · 세무사 비용 결산 포함 (VAT 제외 손익)</div>',b('비용 수정','go(\'expenses\')'))}
 
 function sharedReconcile(){syncEmbeddedSnapshots();syncNovManagementFees();syncDecManagementActual();syncNovBraviExtras();syncHistoricalFixedCosts();syncCommonMonthlyFixedCosts();syncApprovedAttendance();render();}
 function sharedApply(data){let localPeople=new Map((db.people||[]).map(x=>[x.id,x]));for(let k of SHARED_FIELDS){if(Object.prototype.hasOwnProperty.call(data,k)){db[k]=k==='people'?data.people.map(p=>({...localPeople.get(p.id),...p})):data[k];}else delete db[k];}db.demo=false;sharedReconcile();try{localStorage.setItem(key,JSON.stringify(db));}catch(e){message('기기 백업 저장 실패');}}
