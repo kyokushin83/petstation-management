@@ -57,6 +57,7 @@ function payrollCompany(r){return r.companySnapshot??(payrollPerson(r).company||
 function staffApprovedWorkMonths(person){
  const months=staffEffectiveMonths().filter(entry=>resolveAttendance(entry)?.id===person).map(entry=>entry.month);
  for(const work of db.work)if(work.person===person&&work.monthlyInput&&work.status==='승인')months.push(work.date.slice(0,7));
+ for(const payroll of db.payroll)if(payroll.person===person&&payroll.attendanceSnapshot?.length)months.push(payroll.month);
  return new Set(months);
 }
 function payrollWeekEstimate(r,workRows=db.work){
@@ -75,7 +76,28 @@ function payrollWeekEstimate(r,workRows=db.work){
  const hours=eligible.reduce((total,work)=>total+Math.min(8,work/5),0);
  return {hours,amount:Math.round(hours*n(r.rate)),weeks:eligible.length};
 }
-function pay(r,workRows=db.work){let basic=Math.round(n(r.hours)*n(r.rate)+n(r.salary)),contract=payrollContract(r),locked=['확정','지급완료'].includes(r.status),week=payrollWeekEstimate(r,workRows),allowance=locked?n(r.allowance):r.allowanceOverride!=null?n(r.allowanceOverride):n(r.allowance)>0?n(r.allowance):week.amount,gross=basic+allowance,employeeRate=contract==='4대보험'?.097174:contract==='고용산재'?.009:contract==='프리랜서'?.033:0,employerRate=contract==='4대보험'?.108274:contract==='고용산재'?.0201:0,estimateDeduction=Math.round(gross*employeeRate),estimateEmployer=Math.round(gross*employerRate),deduction=locked?n(r.deduction):r.deductionOverride!=null?n(r.deductionOverride):n(r.deduction)>0?n(r.deduction):estimateDeduction,employer=locked&&r.employerCost!=null?n(r.employerCost):r.employerOverride!=null?n(r.employerOverride):estimateEmployer;return {basic,allowance,gross,deduction,employer,net:Math.max(0,gross-deduction),companyCost:gross+employer,contract,week,estimateDeduction,estimateEmployer}}
+function staffUniquePayroll(person,month){
+ const rows=db.payroll.filter(r=>r.person===person&&r.month===month);
+ return rows.length===1?rows[0]:null;
+}
+function payrollUnpaidBase(r){
+ if(['확정','지급완료'].includes(r.status))return n(r.unpaidBaseSnapshot);
+ if(!/^\d{4}-\d{2}$/.test(r.month||''))return 0;
+ const source=staffUniquePayroll(r.person,staffPriorMonth(r.month));
+ return Math.round((source?.unpaidWork||[]).reduce((sum,day)=>sum+day.minutes*day.rate/60,0));
+}
+function staffMonthWork(person,month){
+ const days=new Map();
+ for(const work of db.work){
+  if(work.person===person&&work.status==='승인'&&work.date.slice(0,7)===month){
+   days.set(work.date,(days.get(work.date)||0)+Math.round(n(work.hours)*60));
+  }
+ }
+ const payroll=staffUniquePayroll(person,month);
+ for(const day of [...(payroll?.attendanceSnapshot||[]),...(payroll?.unpaidWork||[])])days.set(day.date,day.minutes);
+ return days;
+}
+function pay(r,workRows=db.work){let basic=Math.round(n(r.hours)*n(r.rate)+n(r.salary)),contract=payrollContract(r),locked=['확정','지급완료'].includes(r.status),week=payrollWeekEstimate(r,workRows),allowance=locked?n(r.allowance):r.allowanceOverride!=null?n(r.allowanceOverride):n(r.allowance)>0?n(r.allowance):week.amount,unpaidBase=payrollUnpaidBase(r),gross=basic+allowance+unpaidBase,employeeRate=contract==='4대보험'?.097174:contract==='고용산재'?.009:contract==='프리랜서'?.033:0,employerRate=contract==='4대보험'?.108274:contract==='고용산재'?.0201:0,estimateDeduction=Math.round(gross*employeeRate),estimateEmployer=Math.round(gross*employerRate),deduction=locked?n(r.deduction):r.deductionOverride!=null?n(r.deductionOverride):n(r.deduction)>0?n(r.deduction):estimateDeduction,employer=locked&&r.employerCost!=null?n(r.employerCost):r.employerOverride!=null?n(r.employerOverride):estimateEmployer;return {basic,allowance,unpaidBase,gross,deduction,employer,net:Math.max(0,gross-deduction),companyCost:gross+employer,contract,week,estimateDeduction,estimateEmployer}}
 function payrollSyncDrafts(){if(db.demo)return;let groups=new Map(),changed=false;for(let x of db.work.filter(x=>x.status==='승인'&&/^\d{4}-\d{2}-\d{2}$/.test(x.date))){let m=x.date.slice(0,7),k=x.person+'|'+m;if(!groups.has(k))groups.set(k,{person:x.person,month:m,hours:0});groups.get(k).hours+=n(x.hours)}for(let g of groups.values()){let p=db.people.find(x=>x.id===g.person);if(!p||!(n(p.rate)>0||n(p.salary)>0))continue;let r=db.payroll.find(x=>x.person===g.person&&x.month===g.month);if(!r){db.payroll.push({id:'WORKPAY-'+g.person+'-'+g.month,person:p.id,month:g.month,store:p.store||'',hours:g.hours,rate:p.type==='월급제'?0:n(p.rate),salary:p.type==='월급제'?n(p.salary):0,allowance:0,deduction:0,status:'미확인',autoDraft:true,notes:'승인 근무 기반 예상 급여'});changed=true}else if(r.status==='미확인'&&!r.manualPayroll&&(r.autoDraft||String(r.id).startsWith('FORMPAY-'))){let fields={hours:g.hours,rate:p.type==='월급제'?0:n(p.rate),salary:p.type==='월급제'?n(p.salary):0};for(let [k,v] of Object.entries(fields))if(Math.abs(n(r[k])-v)>1e-8){r[k]=v;changed=true}}}if(changed)save()}
 function payrollMonthRows(){return db.payroll.filter(inMonth)}
 function payrollIsPet(r){return db.demo||String(payrollCompany(r)||'').replace(/\s/g,'')==='펫스테이션'}
@@ -90,10 +112,10 @@ function toggleNovPayrollReference(){let disabled=payrollReferenceDisabled(),mon
 function petPayrollBreakdown(){let rows=petPayrollRows(),types=['프리랜서','고용산재','4대보험','미등록'];return types.map(contract=>{let rs=rows.filter(r=>(types.includes(payrollContract(r))?payrollContract(r):'미등록')===contract);return {contract,count:rs.length,gross:rs.reduce((a,r)=>a+pay(r).gross,0),employer:rs.reduce((a,r)=>a+pay(r).employer,0),cost:rs.reduce((a,r)=>a+pay(r).companyCost,0),net:rs.reduce((a,r)=>a+pay(r).net,0)}})}
 function petPayrollBreakdownPanel(){let g=petPayrollBreakdown(),sum=k=>g.reduce((a,r)=>a+r[k],0);return card('펫스테이션 인건비 · 계약형태별',table(['계약형태','인원','세전 급여','사업주 부담','손익 반영액'],g.filter(r=>r.contract!=='미등록'||r.count).map(r=>[esc(r.contract),r.count+'명',w(r.gross),w(r.employer),'<b>'+w(r.cost)+'</b>']).concat([['<b>합계</b>',sum('count')+'명',w(sum('gross')),w(sum('employer')),'<b>'+w(sum('cost'))+'</b>']]))+'<div class="sub" style="margin-top:10px">펫스테이션 소속만 손익에 포함합니다. 사업주 부담은 확정 전 예상 요율 또는 직접 입력액입니다. 아벤트 직원 급여는 별도 집계합니다.</div>')+novPayrollReferencePanel()}
 function payrollCostPanel(){let rows=payrollMonthRows(),pet=petPayrollRows(),gross=pet.reduce((a,r)=>a+pay(r).gross,0),emp=pet.reduce((a,r)=>a+pay(r).employer,0),net=pet.reduce((a,r)=>a+pay(r).net,0),group=new Map;for(let r of rows){let k=payrollCompany(r),p=pay(r),g=group.get(k)||{n:0,gross:0,employer:0,cost:0,net:0};g.n++;g.gross+=p.gross;g.employer+=p.employer;g.cost+=p.companyCost;g.net+=p.net;group.set(k,g)}return card('등록 직원 인건비 · '+mo,'<div class="cards">'+metric('펫스 세전 급여',w(gross))+metric('펫스 사업주 부담',w(emp))+metric('펫스 손익 반영 인건비',w(gross+emp))+metric('펫스 입금액',w(net))+'</div>'+table(['소속','인원','세전 급여','사업주 부담','인건비 합계','입금 예정','펫스 손익'],[...group].map(([k,g])=>[esc(k),g.n,w(g.gross),w(g.employer),w(g.cost),w(g.net),k==='펫스테이션'?tag('반영'):tag('제외')]))+'<div class="notice">펫스테이션 직원의 미확정 급여도 잠정 공제합니다. 원천징수·직원 부담 보험료는 세전 급여에 포함되어 중복 차감하지 않습니다. 아벤트 및 미등록 소속은 펫스 손익에서 제외합니다.</div>',b('급여 검토 및 확정',"go('attendance')",true))+petPayrollBreakdownPanel()}
-function payrollEdit(id){let r=db.payroll.find(x=>x.id===id);if(!r)return;let p=pay(r);if(['확정','지급완료'].includes(r.status)&&!confirm('확정 금액을 수정하려면 검토 상태로 되돌려야 합니다. 계속할까요?'))return;$('mtitle').textContent=pn(r.person)+' · '+r.month+' 급여 검토';let fs=[['hours','근무시간(시간)',n(r.hours)],['rate','시급(원)',n(r.rate)],['salary','월 기본급(원)',n(r.salary)],['allowance','주휴 및 기타 수당(원)',p.allowance],['deduction','직원 부담 보험/원천징수/세금 합계(원)',p.deduction],['employer','사업주 추가 부담(원)',p.employer]];$('fields').innerHTML=fs.map(([k,l,v])=>'<div class="field"><label>'+esc(l)+'</label><input id="pr_'+k+'" type="number" min="0" step="'+(k==='hours'?'any':'1')+'" value="'+v+'" required></div>').join('')+'<div class="full notice">계약 형태 '+esc(p.contract||'미등록')+' · 주휴 예상 '+w(p.week.amount)+' (실근무 기준 '+p.week.weeks+'주). 2026 대략 요율: 4대보험 근로자 9.7174%, 사업주 10.8274%; 고용산재 0.9% / 2.01%; 프리랜서 3.3% 원천징수. 세금·실제 보험료·주휴 자격은 확인 후 수정하세요.</div>';$('form').onsubmit=e=>{e.preventDefault();let v=Object.fromEntries(fs.map(([k])=>[k,Number($('pr_'+k).value)]));if(Object.values(v).some(x=>!Number.isFinite(x)||x<0)||v.deduction>Math.round(v.hours*v.rate+v.salary)+v.allowance)return message('금액을 확인하세요.');Object.assign(r,{hours:v.hours,rate:v.rate,salary:v.salary,allowanceOverride:Math.round(v.allowance),deductionOverride:Math.round(v.deduction),employerOverride:Math.round(v.employer),status:'미확인',manualPayroll:true,grossOnly:false,unknownHours:false});delete r.confirmedAt;delete r.contractSnapshot;delete r.companySnapshot;history('급여 검토 수정 '+pn(r.person));save();$('modal').close();render()};$('modal').showModal()}
-function confirmMonthPayroll(){let rows=payrollMonthRows().filter(r=>r.status==='미확인');if(!rows.length)return message('확정할 급여가 없습니다.');let all=payrollMonthRows();if(all.some(r=>all.filter(x=>x.person===r.person).length>1))return message('중복 직원 급여를 먼저 확인하세요.');let unresolved=rows.filter(r=>!pay(r).contract||!(n(r.rate)>0||n(r.salary)>0)).length;if(!confirm(mo+' '+rows.length+'건 급여를 확정할까요? 최종 입금 예정액 '+w(rows.reduce((a,r)=>a+pay(r).net,0))+(unresolved?' · 조건 미등록 '+unresolved+'건을 직접 검토했는지 확인하세요.':'')+'\n실제 송금은 실행하지 않습니다.'))return;for(let r of rows){let p=pay(r);Object.assign(r,{allowance:p.allowance,deduction:p.deduction,employerCost:p.employer,contractSnapshot:p.contract,companySnapshot:payrollCompany(r),status:'확정',confirmedAt:new Date().toISOString()})}history(mo+' 급여 확정 '+rows.length+'건');save();render();message('월 급여 확정 완료')}
+function payrollEdit(id){let r=db.payroll.find(x=>x.id===id);if(!r)return;let p=pay(r);if(['확정','지급완료'].includes(r.status)&&!confirm('확정 금액을 수정하려면 검토 상태로 되돌려야 합니다. 계속할까요?'))return;$('mtitle').textContent=pn(r.person)+' · '+r.month+' 급여 검토';let fs=[['hours','근무시간(시간)',n(r.hours)],['rate','시급(원)',n(r.rate)],['salary','월 기본급(원)',n(r.salary)],['allowance','주휴 및 기타 수당(원)',p.allowance],['deduction','직원 부담 보험/원천징수/세금 합계(원)',p.deduction],['employer','사업주 추가 부담(원)',p.employer]];$('fields').innerHTML=fs.map(([k,l,v])=>'<div class="field"><label>'+esc(l)+'</label><input id="pr_'+k+'" type="number" min="0" step="'+(k==='hours'?'any':'1')+'" value="'+v+'" required></div>').join('')+'<div class="full notice">계약 형태 '+esc(p.contract||'미등록')+' · 미지급 기본급 '+w(p.unpaidBase)+' · 주휴 예상 '+w(p.week.amount)+' (실근무 기준 '+p.week.weeks+'주). 2026 대략 요율: 4대보험 근로자 9.7174%, 사업주 10.8274%; 고용산재 0.9% / 2.01%; 프리랜서 3.3% 원천징수. 세금·실제 보험료·주휴 자격은 확인 후 수정하세요.</div>';$('form').onsubmit=e=>{e.preventDefault();let v=Object.fromEntries(fs.map(([k])=>[k,Number($('pr_'+k).value)]));if(Object.values(v).some(x=>!Number.isFinite(x)||x<0)||v.deduction>Math.round(v.hours*v.rate+v.salary)+v.allowance+payrollUnpaidBase({...r,status:'미확인'}))return message('금액을 확인하세요.');Object.assign(r,{hours:v.hours,rate:v.rate,salary:v.salary,allowanceOverride:Math.round(v.allowance),deductionOverride:Math.round(v.deduction),employerOverride:Math.round(v.employer),status:'미확인',manualPayroll:true,grossOnly:false,unknownHours:false});delete r.confirmedAt;delete r.contractSnapshot;delete r.companySnapshot;history('급여 검토 수정 '+pn(r.person));save();$('modal').close();render()};$('modal').showModal()}
+function confirmMonthPayroll(){let rows=payrollMonthRows().filter(r=>r.status==='미확인');if(!rows.length)return message('확정할 급여가 없습니다.');let all=payrollMonthRows();if(all.some(r=>all.filter(x=>x.person===r.person).length>1))return message('중복 직원 급여를 먼저 확인하세요.');let unresolved=rows.filter(r=>!pay(r).contract||!(n(r.rate)>0||n(r.salary)>0)).length;if(!confirm(mo+' '+rows.length+'건 급여를 확정할까요? 최종 입금 예정액 '+w(rows.reduce((a,r)=>a+pay(r).net,0))+(unresolved?' · 조건 미등록 '+unresolved+'건을 직접 검토했는지 확인하세요.':'')+'\n실제 송금은 실행하지 않습니다.'))return;for(let r of rows){let p=pay(r);Object.assign(r,{unpaidBaseSnapshot:p.unpaidBase,allowance:p.allowance,deduction:p.deduction,employerCost:p.employer,contractSnapshot:p.contract,companySnapshot:payrollCompany(r),status:'확정',confirmedAt:new Date().toISOString()})}history(mo+' 급여 확정 '+rows.length+'건');save();render();message('월 급여 확정 완료')}
 function finalPayrollRows(){return payrollMonthRows().filter(r=>['확정','지급완료'].includes(r.status))}
-function finalPayrollCSV(){let rows=finalPayrollRows();if(!rows.length)return message('급여를 먼저 확정하세요.');download(mo+'_최종입금액.csv',csv([['급여월','직원','소속','계약형태','세전 급여','공제','실입금액','사업주 부담','상태'],...rows.map(r=>{let p=pay(r);return [mo,pn(r.person),payrollCompany(r),p.contract,p.gross,p.deduction,p.net,p.employer,r.status]})]),'text/csv;charset=utf-8')}
+function finalPayrollCSV(){let rows=finalPayrollRows();if(!rows.length)return message('급여를 먼저 확정하세요.');download(mo+'_최종입금액.csv',csv([['급여월','직원','소속','계약형태','미지급 기본급','세전 급여','공제','실입금액','사업주 부담','상태'],...rows.map(r=>{let p=pay(r);return [mo,pn(r.person),payrollCompany(r),p.contract,p.unpaidBase,p.gross,p.deduction,p.net,p.employer,r.status]})]),'text/csv;charset=utf-8')}
 function finalPayrollPanel(){let rows=finalPayrollRows();return card('월별 최종 입금 금액',rows.length?'<div class="cards">'+metric('확정 인원',rows.length+'명')+metric('총 최종 입금액',w(rows.reduce((a,r)=>a+pay(r).net,0)))+'</div>'+table(['직원','소속','세전 급여','공제','최종 입금액','상태'],rows.map(r=>[esc(pn(r.person)),esc(payrollCompany(r)),w(pay(r).gross),w(pay(r).deduction),'<b>'+w(pay(r).net)+'</b>',tag(r.status)])):'<div class="notice">검토 후 월 급여 확정 버튼을 누르면 직원별 입금액이 표시됩니다.</div>',b('입금액 CSV 다운로드','finalPayrollCSV()'))}
 
 function calcBase(s){let rs=db.sales.filter(r=>inMonth(r)&&r.store===s.id),gross=rs.reduce((a,r)=>a+n(r.amount),0),refund=rs.reduce((a,r)=>a+n(r.refund),0),external=rs.reduce((a,r)=>a+n(r.external),0),adjust=rs.reduce((a,r)=>a+n(r.adjust),0),net=gross-refund,base=net+external-adjust,fee=null,payout=null;if(s.mode==='직영')fee=base;else if(s.mode==='수수료 정산'){fee=Math.max(base*n(s.rate)/100,n(s.min));payout=base-fee}else if(s.mode==='고정 임대'){fee=n(s.min);payout=base-fee}let cost=visibleExpenseRows().filter(r=>r.store===s.id).reduce((a,r)=>a+n(r.amount),0),labor=laborTotal(s.id);return {...s,gross,refund,net,base,fee,payout,cost,labor,profit:fee===null?null:fee-cost-labor}}
@@ -146,7 +168,7 @@ function staffCalendarLink(id){
  const current=staffToday().slice(0,7),first=current+'-01',previous=staffPriorMonth(current);
  const week=staffWeek(first,p);
  if(week&&week.start<first&&staffApprovedWorkMonths(id).has(previous)){
-  const minutes=db.work.filter(r=>r.person===id&&r.status==='승인'&&r.date>=week.start&&r.date<first).reduce((sum,r)=>sum+Math.round(n(r.hours)*60),0);
+  const minutes=[...staffMonthWork(id,previous)].filter(([date])=>date>=week.start&&date<first).reduce((sum,[,value])=>sum+value,0);
   if(minutes>=0&&minutes<=8640){
    params.set('carryMonth',current);
    params.set('carryMinutes',String(minutes));
@@ -275,7 +297,7 @@ function cal(k){let d=new Date(mo+'-01T12:00:00'),days=new Date(d.getFullYear(),
 views.work=()=>intro('근무 일정','월간 근무표 · 근무시간 확인 및 승인',b('직원 제출 내역',"go('attendance')")+' '+add('work'))+card('근무 달력',cal('work'))+list('work',['일자','직원','매장','출근','퇴근','휴게(분)','시간','상태','관리'],db.work.filter(inMonth).map(x=>[esc(x.date),esc(pn(x.person)),esc(sn(x.store)),esc(x.start),esc(x.end),n(x.break),n(x.hours)+'h',tag(x.status),act('work',x)]));
 views.leave=()=>intro('연차 · 초과근무','연차 부여/사용 · 공휴일 근무 · 초과근무',add('leave'))+card('연차 누적 잔액',table(['직원','부여','사용','잔여'],db.people.map(p=>{let g=db.leave.filter(x=>x.person===p.id&&x.type==='연차 부여'&&x.status==='승인').reduce((a,r)=>a+n(r.days),0),u=db.leave.filter(x=>x.person===p.id&&x.type==='연차 사용'&&x.status==='승인').reduce((a,r)=>a+n(r.days),0);return [esc(p.name),g,u,g-u]})))+list('leave',['날짜','직원','구분','일수','시간','상태','비고','관리'],db.leave.filter(inMonth).map(x=>[esc(x.date),esc(pn(x.person)),esc(x.type),n(x.days),n(x.hours),tag(x.status),esc(x.notes),act('leave',x)]));
 views.tasks=()=>intro('업무 관리','일일 체크리스트 및 담당자 배정',add('tasks'))+list('tasks',['날짜','매장','담당자','업무','상태','관리'],db.tasks.filter(x=>!mcIsMeta(x)&&inMonth(x)).map(x=>[esc(x.date),esc(sn(x.store)),esc(pn(x.person)),esc(x.name),tag(x.status),act('tasks',x)]));
-views.payroll=()=>{let rows=payrollMonthRows();return intro('급여 관리',mo+' · 승인 근무 → 예상 급여 → 검토 → 확정',b('직원 근무시간 승인',"go('attendance')")+' '+add('payroll')+' '+b('월 급여 확정','confirmMonthPayroll()',true))+'<div class="notice warning">주휴수당은 승인된 실제 주간 근무가 15시간 이상인 주를 기준으로 (근무시간÷5, 최대 8시간) 추정하며 일요일이 속한 월에 지급하는 방식입니다. 실제 소정근로시간·개근·자격 확인이 필요합니다. 보험료는 2026년 대략 요율로 산정하며 근로소득세, 상·하한, 사업장별 요율, 각종 예외는 검토 후 수정하세요. 프리랜서 3.3%는 실제 사업소득 대상자에 한합니다.</div>'+payrollCostPanel()+card('직원별 급여 검토',table(['직원','소속','계약','시간','기본급','주휴·수당','공제','사업주 부담','인건비','입금 예정','상태','관리'],rows.map(r=>{let p=pay(r);return [esc(pn(r.person)),esc(payrollCompany(r)),esc(p.contract||'미등록'),n(r.hours).toFixed(2)+'h',w(p.basic),w(p.allowance),w(p.deduction),w(p.employer),w(p.companyCost),'<b>'+w(p.net)+'</b>',tag(r.status),b('검토 수정',"payrollEdit('"+r.id+"')")]})))+finalPayrollPanel()+card('수기 인건비 (중복 비용 확인)',table(['매장','내용','금액','관리'],manualLaborRows().map(x=>[esc(sn(x.store)),esc(x.notes),w(x.amount),b('수정',"openLaborManual('"+x.store+"','"+x.id+"')")+' '+b('삭제',"removeLaborManual('"+x.id+"')")])))};
+views.payroll=()=>{let rows=payrollMonthRows();return intro('급여 관리',mo+' · 승인 근무 → 예상 급여 → 검토 → 확정',b('직원 근무시간 승인',"go('attendance')")+' '+add('payroll')+' '+b('월 급여 확정','confirmMonthPayroll()',true))+'<div class="notice warning">주휴수당은 승인된 실제 주간 근무가 15시간 이상인 주를 기준으로 (근무시간÷5, 최대 8시간) 추정하며 일요일이 속한 월에 지급하는 방식입니다. 실제 소정근로시간·개근·자격 확인이 필요합니다. 보험료는 2026년 대략 요율로 산정하며 근로소득세, 상·하한, 사업장별 요율, 각종 예외는 검토 후 수정하세요. 프리랜서 3.3%는 실제 사업소득 대상자에 한합니다.</div>'+payrollCostPanel()+card('직원별 급여 검토',table(['직원','소속','계약','시간','기본급','미지급 기본급','주휴·수당','공제','사업주 부담','인건비','입금 예정','상태','관리'],rows.map(r=>{let p=pay(r);return [esc(pn(r.person)),esc(payrollCompany(r)),esc(p.contract||'미등록'),n(r.hours).toFixed(2)+'h',w(p.basic),w(p.unpaidBase),w(p.allowance),w(p.deduction),w(p.employer),w(p.companyCost),'<b>'+w(p.net)+'</b>',tag(r.status),b('검토 수정',"payrollEdit('"+r.id+"')")]})))+finalPayrollPanel()+card('수기 인건비 (중복 비용 확인)',table(['매장','내용','금액','관리'],manualLaborRows().map(x=>[esc(sn(x.store)),esc(x.notes),w(x.amount),b('수정',"openLaborManual('"+x.store+"','"+x.id+"')")+' '+b('삭제',"removeLaborManual('"+x.id+"')")])))};
 function applyStaffAffiliationCorrection(){if(db.demo||db.migrations?.staffAffiliation20261225)return;let matches=db.people.filter(p=>staffNorm(p.name)==='신지혜');if(matches.length!==1)return;let p=matches[0],r=db.payroll.find(x=>x.person===p.id&&x.month==='2026-11'&&pay(x).gross===1425600);if(!r)return;if(p.company==='아벤트'){p.company='펫스테이션';if(r.companySnapshot==='아벤트')r.companySnapshot='펫스테이션';history('신지혜 소속을 펫스테이션으로 정정');}else if(p.company!=='펫스테이션')return;db.migrations??={};db.migrations.staffAffiliation20261225=true;save()}
 function syncDoctorMammaStoreName(){let s=db.stores.find(x=>x.id==='s6');if(s&&s.name==='펫스테이션'){s.name='펫스테이션(닥터맘마24)';save()}}
 function staffStoreName(id){return id==='s6'?'펫스테이션':sn(id)}
@@ -807,11 +829,7 @@ function staffFormPayEstimate(submission,person){
  let previousMinutes=null;
  if(person&&staffApprovedWorkMonths(person.id).has(previousMonth)){
   previousMinutes=Array(31).fill(0);
-  for(const work of db.work){
-   if(work.person===person.id&&work.status==='승인'&&work.date.slice(0,7)===previousMonth){
-    previousMinutes[Number(work.date.slice(8))-1]+=Math.round(n(work.hours)*60);
-   }
-  }
+  for(const [date,value] of staffMonthWork(person.id,previousMonth))previousMinutes[Number(date.slice(8))-1]=value;
  }
  return globalThis.petstationStaffPayEstimate({month,today:staffToday(),rate:n(person?.rate),
   basis:person?.weeklyBasis,hireDate:person?.start,minutes,previousMinutes});
@@ -828,23 +846,18 @@ function staffPreviousCalendar(group,month,payroll){
  const matched=r=>r.month===month&&(person?staffSubmissionPerson(r)?.id===person.id:staffKey(r)===identity);
  const approved=staffEffectiveMonths().filter(r=>matched(r)&&Array.isArray(r.days)&&r.days.length);
  const pending=staffPending().filter(matched);
- const days=new Map();
- if(person)for(const work of db.work){
-  if(work.person===person.id&&work.status==='승인'&&work.date.slice(0,7)===month){
-   days.set(work.date,(days.get(work.date)||0)+Math.round(n(work.hours)*60));
-  }
- }
+ const days=person?staffMonthWork(person.id,month):new Map();
  const saved=staffPaymentRecord(payroll);
  const weeks=saved?.weeks||[];
  const submissions=approved.length?approved:pending;
- const items=submissions.length?submissions:days.size?[{month,days:[...days].map(([date,minutes])=>({date,minutes}))}]:[];
+ const items=days.size?[{month,days:[...days].map(([date,minutes])=>({date,minutes}))}]:submissions;
  const captions=weeks.length?'테두리: 실제 인정한 주휴 주차 · '+weeks.map(week=>staffDayShift(week,-6)+' ~ '+week).join(' / '):
   saved?.weekly==='no'?'주휴수당 미포함':'확인된 주휴 인정기간 없음';
  const calendars=items.length?items.map(s=>(s.submittedAt?'<p class="sub">제출 '+esc(s.submittedAt)+'</p>':'')+staffCalendar(s,weeks)+staffFormWeekDetails(staffFormPayEstimate(s,person))).join(''):
   '<p class="sub">전월 근무 입력 기록이 없습니다.</p>'+(weeks.length?staffCalendar({month,days:[]},weeks):'');
  const cutoff=saved?'<p class="sub">급여에 포함된 근무: '+esc(saved.through)+'까지</p>':'';
  const action=payroll&&['확정','지급완료'].includes(payroll.status)?b('직원용 지급 내역','staffPaymentEdit('+esc(JSON.stringify(payroll.id))+')'):'';
- return card(month+' 전월 근무 달력',cutoff+'<p class="sub">'+esc(captions)+'</p>'+calendars,action);
+ return card(month+' 전월 근무 달력',cutoff+'<p class="sub">'+esc(captions)+'</p>'+calendars,(person?b('전월 근무 일괄 입력','staffImportWork('+esc(JSON.stringify(month))+','+esc(JSON.stringify(person.id))+')')+' ':'')+action);
 }
 function staffApprovalProblem(r){let p=staffSubmissionPerson(r);if(!p)return '직원 이름·소속·ID 일치 확인 필요';if(staffPending().filter(a=>staffKey(a)===staffKey(r)).length!==1)return '동일 직원·월 복수 제출 확인 필요';if(!/^\d{4}-\d{2}$/.test(r.month)||!Array.isArray(r.days)||r.days.some(d=>!d.date.startsWith(r.month+'-')||!/^\d{4}-\d{2}-\d{2}$/.test(d.date)||!Number.isInteger(d.minutes)||d.minutes<0||d.minutes>1440)||new Set(r.days.map(d=>d.date)).size!==r.days.length||r.days.reduce((a,d)=>a+d.minutes,0)!==r.minutes)return '제출 시간 형식 확인 필요';if(db.work.some(x=>x.person===p.id&&x.date.startsWith(r.month+'-')))return '기존 근무기록 확인 필요';if(db.payroll.some(x=>x.person===p.id&&x.month===r.month&&(x.status!=='미확인'||x.manualPayroll)))return '기존 급여기록 확인 필요';return ''}
 function staffApproveCalendar(i){let r=staffPending()[i];if(!r)return message('이미 승인되었거나 목록이 바뀌었습니다.');let problem=staffApprovalProblem(r);if(problem)return message(problem);if(!confirm(r.name+' · '+r.month+' · '+staffDuration(r.minutes)+'을 승인하고 급여 초안에 반영할까요?'))return;db.staffApprovals=staffLocalApprovals();db.staffApprovals.push({...r,approvedAt:new Date().toISOString(),status:'ERP 승인'});syncApprovedAttendance();payrollSyncDrafts();history(r.name+' '+r.month+' 근무시간 승인');save();render();message('승인 완료 · 급여 초안 반영')}
@@ -854,10 +867,10 @@ let staffExpandedKey='';
 let staffFilters={name:'',store:'',work:'',pay:''};
 function staffFilterPay(g){return g.payStatus==='미확인'?'예상 급여':g.payStatus}
 function staffFilteredRows(summary){return summary.filter(g=>(!staffFilters.name||staffNorm(g.name).includes(staffNorm(staffFilters.name)))&&(!staffFilters.store||g.store===staffFilters.store)&&(!staffFilters.work||g.status===staffFilters.work)&&(!staffFilters.pay||staffFilterPay(g)===staffFilters.pay))}
-function staffFilterHeaders(summary){let f=(label,key,values)=>columnFilter(label,key,values,staffFilters[key],'staffSetFilter');return [f('직원','name',summary.map(g=>g.name)),f('소속','store',['펫스테이션','아벤트',...summary.map(g=>g.store)]),'근무시간','기본급','주휴·수당','세전 급여','공제','실입금액',f('근무 상태','work',['승인 대기','승인 완료','확인 필요','직접 입력',...summary.map(g=>g.status)]),f('급여 상태','pay',['예상 급여','예상·미승인','확정','지급완료',...summary.map(staffFilterPay)]),'관리']}
+function staffFilterHeaders(summary){let f=(label,key,values)=>columnFilter(label,key,values,staffFilters[key],'staffSetFilter');return [f('직원','name',summary.map(g=>g.name)),f('소속','store',['펫스테이션','아벤트',...summary.map(g=>g.store)]),'근무시간','기본급','미지급 기본급','주휴·수당','세전 급여','공제','실입금액',f('근무 상태','work',['승인 대기','승인 완료','확인 필요','직접 입력',...summary.map(g=>g.status)]),f('급여 상태','pay',['예상 급여','예상·미승인','확정','지급완료',...summary.map(staffFilterPay)]),'관리']}
 function staffSetFilter(key,value){if(!Object.prototype.hasOwnProperty.call(staffFilters,key))return;staffFilters[key]=value;let summary=staffMonthSummary(),filtered=staffFilteredRows(summary),chosen=filtered.find(g=>staffExpandedKey===mo+'|'+g.key);if(!chosen)staffExpandedKey='';$('staffFilteredTable').innerHTML=staffFilteredTable(summary);$('staffFilteredDetail').innerHTML=chosen?staffDetail(chosen):''}
 function staffResetFilters(){staffFilters={name:'',store:'',work:'',pay:''};render()}
-function staffFilteredTable(summary){let filtered=staffFilteredRows(summary),rows=filtered.map(g=>{let i=summary.indexOf(g),v=g.result,amt=k=>v?w(v[k]):'—',label=staffFilterPay(g);return [esc(g.name),esc(g.store),g.r?.unknownHours&&!g.hours?'미입력':staffDuration(Math.round(g.hours*60)),g.r?.grossOnly?'미구분':amt('basic'),g.r?.grossOnly?'미구분':amt('allowance'),amt('gross'),amt('deduction'),'<strong>'+amt('net')+'</strong>',tag(g.status)+(g.problem?'<div class="sub">'+esc(g.problem)+'</div>':''),tag(label),b('더보기','staffToggleDetail('+i+')',true)+(g.pendingIndex>=0&&!g.problem?' '+b('승인','staffApproveCalendar('+g.pendingIndex+')'):'')+(g.r?' '+b('수정',"payrollEdit('"+g.r.id+"')"):'')+(g.r&&['확정','지급완료'].includes(g.r.status)?' '+b('직원용 지급 내역',"staffPaymentEdit('"+g.r.id+"')"):'')]});let matched=filtered.filter(g=>g.r&&g.result),gross=matched.reduce((a,g)=>a+g.result.gross,0),net=matched.reduce((a,g)=>a+g.result.net,0);return '<div class="sub" style="margin-bottom:8px">표시 '+filtered.length+'명 / 전체 '+summary.length+'명 · 등록 급여 세전 '+w(gross)+' · 실입금 '+w(net)+'</div>'+table(staffFilterHeaders(summary),rows)+(filtered.length?'':'<div class="notice">조건에 맞는 직원이 없습니다.</div>')}
+function staffFilteredTable(summary){let filtered=staffFilteredRows(summary),rows=filtered.map(g=>{let i=summary.indexOf(g),v=g.result,amt=k=>v?w(v[k]):'—',label=staffFilterPay(g);return [esc(g.name),esc(g.store),g.r?.unknownHours&&!g.hours?'미입력':staffDuration(Math.round(g.hours*60)),g.r?.grossOnly?'미구분':amt('basic'),amt('unpaidBase'),g.r?.grossOnly?'미구분':amt('allowance'),amt('gross'),amt('deduction'),'<strong>'+amt('net')+'</strong>',tag(g.status)+(g.problem?'<div class="sub">'+esc(g.problem)+'</div>':''),tag(label),b('더보기','staffToggleDetail('+i+')',true)+(g.pendingIndex>=0&&!g.problem?' '+b('승인','staffApproveCalendar('+g.pendingIndex+')'):'')+(g.r?' '+b('수정',"payrollEdit('"+g.r.id+"')"):'')+(g.r&&['확정','지급완료'].includes(g.r.status)?' '+b('직원용 지급 내역',"staffPaymentEdit('"+g.r.id+"')"):'')]});let matched=filtered.filter(g=>g.r&&g.result),gross=matched.reduce((a,g)=>a+g.result.gross,0),net=matched.reduce((a,g)=>a+g.result.net,0);return '<div class="sub" style="margin-bottom:8px">표시 '+filtered.length+'명 / 전체 '+summary.length+'명 · 등록 급여 세전 '+w(gross)+' · 실입금 '+w(net)+'</div>'+table(staffFilterHeaders(summary),rows)+(filtered.length?'':'<div class="notice">조건에 맞는 직원이 없습니다.</div>')}
 function staffMonthSummary(){let gs=new Map,allPending=staffPending(),allApproved=staffLocalApprovals();function put(person,name,store){let key=person?'p:'+person.id:'u:'+staffNorm(name)+'|'+staffNorm(store);if(!gs.has(key))gs.set(key,{key,person,name:name||person?.name||'미등록',store:store||person?.company||staffStoreName(person?.store),pending:[],local:[],work:[],payroll:[]});return gs.get(key)}
  for(let r of allPending.filter(r=>r.month===mo))put(staffSubmissionPerson(r),r.name,r.store).pending.push(r);
  for(let r of allApproved.filter(r=>r.month===mo))put(staffSubmissionPerson(r),r.name,r.store).local.push(r);
@@ -870,13 +883,53 @@ function staffBatchPayroll(){ $('mtitle').textContent=mo+' · 급여 일괄 직�
 function staffBatchParse(){let raw=$('staffBatchData').value.trim(),rows=[],issues=[],seen=new Set;let money=v=>{let z=String(v??'').trim().replace(/[원,₩\s]/g,'');return /^\d+$/.test(z)?Number(z):NaN};for(let [i,line] of raw.split(/\r?\n/).entries()){if(!line.trim())continue;let [name,company,contract,grossRaw,netRaw,...extra]=line.split('\t').map(v=>v.trim());if(name==='이름')continue;let gross=money(grossRaw),net=money(netRaw),key=staffNorm(name)+'|'+staffNorm(company);if(!name||!['펫스테이션','아벤트'].includes(company)||!['4대보험','고용산재','프리랜서'].includes(contract)||extra.length||!Number.isSafeInteger(gross)||!Number.isSafeInteger(net)||net>gross){issues.push((i+1)+'행 형식·금액 확인');continue}if(seen.has(key)){issues.push(name+' 중복 입력');continue}seen.add(key);let matches=db.people.filter(p=>staffNorm(p.name)===staffNorm(name)&&staffNorm(p.company||(p.store?staffStoreName(p.store):''))===staffNorm(company));if(matches.length>1){issues.push(name+' 기존 직원 중복');continue}let person=matches[0];if(!person&&db.people.some(p=>staffNorm(p.name)===staffNorm(name))){issues.push(name+' 동명이인 또는 소속 확인');continue}if(person&&person.contract&&person.contract!==contract){issues.push(name+' 기존 계약형태 확인');continue}if(person&&db.payroll.some(r=>r.person===person.id&&r.month===mo)){issues.push(name+' 해당 월 급여 이미 등록');continue}if(person&&staffPending().some(r=>r.month===mo&&staffSubmissionPerson(r)?.id===person.id)){issues.push(name+' 승인 대기 제출 확인');continue}rows.push({name,company,contract,gross,net,person})}return {rows,issues}}
 function staffBatchPreview(){let {rows,issues}=staffBatchParse();$('staffBatchPreview').innerHTML=(issues.length?'<b>확인 필요: </b>'+issues.map(esc).join(' · ')+'<br>':'')+'등록 가능 '+rows.length+'명 · 신규 직원 '+rows.filter(r=>!r.person).length+'명 · 세전 합계 '+w(rows.reduce((a,r)=>a+r.gross,0))+' · 입금액 합계 '+w(rows.reduce((a,r)=>a+r.net,0))}
 function staffBatchSave(){let {rows,issues}=staffBatchParse();if(issues.length||!rows.length)return message('입력 확인이 필요한 행을 수정하세요.');if(!confirm(mo+' '+rows.length+'명 급여를 직접 등록할까요? 실입금 총액 '+w(rows.reduce((a,r)=>a+r.net,0))+' · 검토 상태로 저장합니다.'))return;for(let r of rows){let person=r.person;if(!person){person={id:uuid(),name:r.name,company:r.company,contract:r.contract,status:'재직',type:'시급제',rate:0,salary:0,store:'',start:''};db.people.push(person)}else if(!person.contract)person.contract=r.contract;db.payroll.push({id:uuid(),person:person.id,month:mo,store:person.store||'',hours:0,rate:0,salary:r.gross,allowance:0,allowanceOverride:0,deduction:0,deductionOverride:r.gross-r.net,status:'미확인',manualPayroll:true,directPayroll:true,grossOnly:true,unknownHours:true,notes:'원본 세전 총액·실입금액 직접 입력 (근무시간·기본급/수당 구분 미제공; 사업주 부담 예상)'})}history(mo+' 급여 일괄 직접 등록 '+rows.length+'명');save();$('modal').close();render();message(rows.length+'명 급여 등록 완료')}
-function staffImportWork(){
+function staffUnpaidBasePanel(group,source){
+ const amount=group.result?.unpaidBase??(group.person?payrollUnpaidBase({person:group.person.id,month:mo}):0);
+ const rows=(source?.unpaidWork||[]).map(day=>[esc(day.date),staffDuration(day.minutes),w(day.rate)]);
+ const button=source&&!group.payroll.some(r=>['확정','지급완료'].includes(r.status))?
+  b('미지급 기본급 입력','staffUnpaidWorkEdit('+esc(JSON.stringify(source.id))+')'):'';
+ return card('미지급 기본급',metric('전월 미지급 기본급',w(amount))+
+  (rows.length?table(['근무일','미지급 근무시간','당시 시급'],rows):'<p class="sub">등록된 전월 미지급 근무가 없습니다.</p>'),button);
+}
+function staffUnpaidWorkEdit(id){
+ const source=db.payroll.find(r=>r.id===id),month=mo;
+ if(!source||source.month!==staffPriorMonth(month)||staffUniquePayroll(source.person,source.month)!==source)return;
+ const locked=()=>db.payroll.some(r=>r.month===month&&r.person===source.person&&['확정','지급완료'].includes(r.status));
+ if(locked())return message('당월 급여가 확정되어 있습니다.');
+ const person=payrollPerson(source),existing=source.unpaidWork||[];
+ const currentHours=existing.map(day=>day.date.slice(8)+', '+Math.floor(day.minutes/60)+':'+String(day.minutes%60).padStart(2,'0')+', '+day.rate).join('\n');
+ $('mtitle').textContent=pn(source.person)+' · '+source.month+' 미지급 기본급';
+ $('fields').innerHTML='<div class="field full"><label for="unpaidWorkRows">미지급 근무일, 실근무시간, 당시 시급</label>'+
+  '<textarea id="unpaidWorkRows" rows="8" placeholder="29, 5:20, '+(n(person.rate)||13000)+'">'+esc(currentHours)+'</textarea>'+
+  '<p class="sub">'+esc(month)+' 급여에 합산됩니다. 전월 급여에 이미 포함된 시간은 제외하고 누락된 날짜만 입력하세요.</p></div>';
+ $('form').onsubmit=e=>{
+  e.preventDefault();
+  if(locked()||!db.payroll.includes(source))return message('급여 기록이 변경되었습니다. 다시 열어주세요.');
+  const original=staffMonthWork(source.person,source.month);
+  for(const day of existing)original.delete(day.date);
+  const rows=new Map();
+  for(const line of $('unpaidWorkRows').value.trim().split(/\r?\n/)){
+   if(!line.trim())continue;
+   const parts=line.trim().match(/^(\d{1,2})\s*[,]\s*(\d{1,2}):([0-5]\d)\s*[,]\s*(\d+)$/);
+   if(!parts)return message('일자, 근무시간, 시급을 확인하세요.');
+   const date=source.month+'-'+parts[1].padStart(2,'0'),minutes=Number(parts[2])*60+Number(parts[3]),rate=Number(parts[4]);
+   if(!staffValidDate(date)||minutes<1||minutes>1440||!Number.isSafeInteger(rate)||rate<1||rate>100000000||rows.has(date))return message(date+' 날짜 또는 시간·시급을 확인하세요.');
+   if(original.has(date))return message(date+' 기존 근무와 중복됩니다.');
+   rows.set(date,{date,minutes,rate});
+  }
+  source.unpaidWork=[...rows.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  history(source.month+' 미지급 기본급 기록');save();$('modal').close();render();
+  message('미지급 기본급 저장 완료');
+ };
+ $('modal').showModal();
+}
+function staffImportWork(month=mo,personId=''){
  if(!db.people.length)return message('직원을 먼저 등록하세요.');
- const month=mo;
  $('mtitle').textContent=month+' 근무시간 일괄 입력';
  $('fields').innerHTML='<div class="field"><label for="workImportPerson">직원</label><select required id="workImportPerson"><option value="">선택</option>'+db.people.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>').join('')+'</select></div>'+
   '<div class="field"><label for="workImportStore">매장</label><select required id="workImportStore"><option value="">선택</option>'+db.stores.map(s=>'<option value="'+esc(s.id)+'">'+esc(s.name)+'</option>').join('')+'</select></div>'+
   '<div class="field full"><label for="workImportRows">일자, 근무시간</label><textarea id="workImportRows" rows="12" required placeholder="02, 5:20"></textarea><p class="sub">한 줄에 일자와 실근무시간을 입력하세요. 같은 직원·날짜에 동일한 시간으로 이미 등록된 건은 선택한 매장으로 반영합니다.</p></div>';
+ $('workImportPerson').value=personId;
  $('form').onsubmit=e=>{
   e.preventDefault();
   const person=$('workImportPerson').value,store=$('workImportStore').value;
@@ -893,10 +946,14 @@ function staffImportWork(){
    planned.set(date,{minutes,existing:existing[0]});
   }
   if(!planned.size)return message('근무시간을 입력하세요.');
+  const payroll=staffUniquePayroll(person,month),snapshot=new Map((payroll?.attendanceSnapshot||[]).map(day=>[day.date,day]));
+  for(const [date,{minutes}] of planned)if((snapshot.has(date)&&snapshot.get(date).minutes!==minutes)||payroll?.unpaidWork?.some(day=>day.date===date))return message(date+' 기존 근무시간을 확인하세요.');
   for(const [date,{minutes,existing}] of planned){
+   snapshot.set(date,{date,minutes,store});
    if(existing)Object.assign(existing,{store,monthlyInput:true});
    else db.work.push({id:uuid(),date,person,store,start:'',end:'',break:0,hours:minutes/60,status:'승인',monthlyInput:true});
   }
+  if(payroll)payroll.attendanceSnapshot=[...snapshot.values()].sort((a,b)=>a.date.localeCompare(b.date));
   history(month+' 근무시간 '+planned.size+'일 입력');
   save();$('modal').close();render();message(planned.size+'일 근무시간 저장 완료');
  };
@@ -909,8 +966,8 @@ function staffDirectPreview(){let r=staffDirectRecord();if(!r){$('directPayPrevi
 function staffDirectPrevious(){let id=$('directPayPerson').value,r=db.payroll.find(x=>x.person===id&&x.month===staffPriorMonth(mo));if(!r)return message('전월 급여가 없습니다.');$('directPayBasic').value=pay(r).basic;staffDirectPreview()}
 function staffDirectSave(){let id=$('directPayPerson').value;if(db.payroll.some(r=>r.person===id&&r.month===mo))return message('이미 등록된 급여입니다. 기존 급여 수정 버튼을 이용하세요.');if(staffPending().some(r=>r.month===mo&&staffSubmissionPerson(r)?.id===id))return message('승인 대기 제출을 먼저 확인하세요.');let r=staffDirectRecord();if(!r)return message('기본급과 입력 금액을 확인하세요.');if(r.deductionOverride!=null&&r.deductionOverride>pay(r).gross)return message('공제가 세전 급여를 초과합니다.');r.id=uuid();db.payroll.push(r);if($('directPayRemember').checked){let p=db.people.find(x=>x.id===id);p.fixedSalaryDefault=r.salary;}history(mo+' '+pn(id)+' 급여 직접 등록');save();$('modal').close();render();message('월 급여 등록 완료 · 검토 후 확정하세요.')}
 function staffConfirmMonth(){if(staffPending().some(r=>r.month===mo))return message('승인 대기 제출을 먼저 확인하세요.');confirmMonthPayroll()}
-function staffDetail(g){let p=g.person,allPending=staffPending(),local=staffLocalApprovals(),days=new Map;for(let x of g.work){if(x.status==='승인')days.set(x.date,(days.get(x.date)||0)+Math.round(n(x.hours)*60))}let prevDate=staffDayShift(mo+'-01',-1),prevMonth=prevDate.slice(0,7),prev=p?db.payroll.find(x=>x.person===p.id&&x.month===prevMonth):null,weeks=staffWeekRows().filter(x=>staffNorm(x.name)===staffNorm(g.name)&&staffNorm(x.store)===staffNorm(g.store));let content='<div class="notice">전월('+esc(prevMonth)+') 급여 상태: '+(prev?esc(prev.status)+' · '+w(pay(prev).net):'정산 기록 없음')+' · 월을 넘기는 주휴는 주차 종료일이 속한 월에서 검토합니다.</div>';
- content+=g.pending.map(r=>staffCalendarCard(r,allPending.indexOf(r))).join('')+g.local.map(r=>staffCalendarCard(r,local.indexOf(r),true)).join('');if(!g.pending.length&&!g.local.length&&(days.size||!g.r?.directPayroll)){let submission={month:mo,days:[...days].map(([date,minutes])=>({date,minutes}))};content+=staffCalendar(submission);if(days.size)content+=staffFormWeekDetails(staffFormPayEstimate(submission,p))}if(g.r?.directPayroll&&!days.size)content+='<div class="notice">달력 제출 없는 월 급여 직접 입력 · 근무시간은 선택 입력입니다.</div>';if(weeks.length)content+=table(['주휴 검토 기간','근무시간','주휴 정산월','상태'],weeks.map(r=>[esc(r.start+' ~ '+r.end),staffDuration(r.minutes),esc(r.month),tag(r.status)]));content+=staffPreviousCalendar(g,prevMonth,prev);if(g.r)content+='<div style="text-align:right;margin-top:10px">'+b('급여 검토 수정',"payrollEdit('"+g.r.id+"')",true)+'</div>';return card(esc(g.name)+' · 월별 상세내역',content,b('접기','staffToggleDetail('+staffMonthSummary().findIndex(x=>x.key===g.key)+')'))}
+function staffDetail(g){let p=g.person,allPending=staffPending(),local=staffLocalApprovals(),days=new Map;for(let x of g.work){if(x.status==='승인')days.set(x.date,(days.get(x.date)||0)+Math.round(n(x.hours)*60))}if(p)for(const [date,minutes] of staffMonthWork(p.id,mo))days.set(date,minutes);let prevDate=staffDayShift(mo+'-01',-1),prevMonth=prevDate.slice(0,7),prev=p?db.payroll.find(x=>x.person===p.id&&x.month===prevMonth):null,weeks=staffWeekRows().filter(x=>staffNorm(x.name)===staffNorm(g.name)&&staffNorm(x.store)===staffNorm(g.store));let content='<div class="notice">전월('+esc(prevMonth)+') 급여 상태: '+(prev?esc(prev.status)+' · '+w(pay(prev).net):'정산 기록 없음')+' · 월을 넘기는 주휴는 주차 종료일이 속한 월에서 검토합니다.</div>';
+ content+=g.pending.map(r=>staffCalendarCard(r,allPending.indexOf(r))).join('')+g.local.map(r=>staffCalendarCard(r,local.indexOf(r),true)).join('');if(!g.pending.length&&!g.local.length&&(days.size||!g.r?.directPayroll)){let submission={month:mo,days:[...days].map(([date,minutes])=>({date,minutes}))};content+=staffCalendar(submission);if(days.size)content+=staffFormWeekDetails(staffFormPayEstimate(submission,p))}if(g.r?.directPayroll&&!days.size)content+='<div class="notice">달력 제출 없는 월 급여 직접 입력 · 근무시간은 선택 입력입니다.</div>';if(weeks.length)content+=table(['주휴 검토 기간','근무시간','주휴 정산월','상태'],weeks.map(r=>[esc(r.start+' ~ '+r.end),staffDuration(r.minutes),esc(r.month),tag(r.status)]));content+=staffPreviousCalendar(g,prevMonth,prev)+staffUnpaidBasePanel(g,prev);if(g.r)content+='<div style="text-align:right;margin-top:10px">'+b('급여 검토 수정',"payrollEdit('"+g.r.id+"')",true)+'</div>';return card(esc(g.name)+' · 월별 상세내역',content,b('접기','staffToggleDetail('+staffMonthSummary().findIndex(x=>x.key===g.key)+')'))}
 views.attendance=()=>{if(db.demo)return intro('직원 근무시간 승인','실제 데이터 모드에서 확인하세요.');syncApprovedAttendance();payrollSyncDrafts();let summary=staffMonthSummary(),waiting=summary.filter(r=>r.pending.length),approved=summary.filter(r=>r.status==='승인 완료'),hasPay=summary.filter(r=>r.r),expected=hasPay.reduce((a,g)=>a+g.result.net,0),final=hasPay.filter(g=>['확정','지급완료'].includes(g.r.status)).reduce((a,g)=>a+g.result.net,0),chosen=staffFilteredRows(summary).find(g=>staffExpandedKey===mo+'|'+g.key);
  return intro('직원 근무시간 승인',mo+' · 월별 근무 및 급여 현황',b('근무시간 일괄 입력','staffImportWork()',true)+' '+b('급여 직접 입력','staffDirectPayroll()')+' '+b('일괄 입력','staffBatchPayroll()')+' '+b('원본 갱신 요청','staffRequestSource()')+' '+b('월 급여 확정','staffConfirmMonth()',true))+
  '<div class="cards">'+metric('근무·제출 직원',summary.length+'명','승인 완료 '+approved.length+'명')+metric('승인 대기',waiting.length+'명')+metric('승인 급여 입금 예정',w(expected),'미승인 제출 예상액 제외')+metric('확정 입금액',w(final))+'</div>'+
