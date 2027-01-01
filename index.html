@@ -114,20 +114,37 @@ let peopleFilters={name:'',company:'',contract:'',status:''};
 function peopleCompany(p){return p.company||(p.store?staffStoreName(p.store):'미정')}
 function peopleFiltered(){return db.people.filter(p=>(!peopleFilters.name||staffNorm(p.name).includes(staffNorm(peopleFilters.name)))&&(!peopleFilters.company||peopleCompany(p)===peopleFilters.company)&&(!peopleFilters.contract||(p.contract||'미등록')===peopleFilters.contract)&&(!peopleFilters.status||(p.status||'재직')===peopleFilters.status))}
 function columnFilter(label,key,values,selected,handler){let opts=[...new Set([...values,selected].filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'ko'));return '<select aria-label="'+esc(label)+' 필터" title="'+esc(label)+' 필터" onchange="'+handler+'(\''+key+'\',this.value)" style="background:transparent;border:0;font:inherit;color:inherit;padding:3px 2px;max-width:150px;min-width:65px;width:auto;cursor:pointer;outline-offset:2px;'+(selected?'font-weight:700;color:#16824d;':'')+'"><option value="">'+esc(label)+'</option>'+opts.map(x=>'<option value="'+esc(x)+'" '+(selected===x?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select>'}
-function peopleHeaders(){let f=(label,key,values)=>columnFilter(label,key,values,peopleFilters[key],'peopleSetFilter');return [f('이름','name',db.people.map(p=>p.name)),f('소속','company',['펫스테이션','아벤트',...db.people.map(peopleCompany)]),'입사일',f('계약형태','contract',['4대보험','고용산재','프리랜서','미등록']),'시급',f('상태','status',['재직','휴직','퇴사']),'직원 달력','개인급여','관리']}
+function peopleHeaders(sourceRows,sourceStatus){let f=(label,key,values)=>columnFilter(label,key,values,peopleFilters[key],'peopleSetFilter');return [f('이름','name',[...db.people,...sourceRows].map(p=>p.name)),'계좌번호','연락처',f('소속','company',['펫스테이션','아벤트',...db.people.map(peopleCompany)]),'입사일',f('계약형태','contract',['4대보험','고용산재','프리랜서','미등록']),'시급',f('상태','status',['재직','휴직','퇴사',...(sourceRows.length?[sourceStatus]:[])]),'직원 달력','개인급여','관리']}
 function peopleSetFilter(key,value){if(!Object.prototype.hasOwnProperty.call(peopleFilters,key))return;peopleFilters[key]=value;$('peopleFilteredTable').innerHTML=peopleFilteredTable()}
 function peopleResetFilters(){peopleFilters={name:'',company:'',contract:'',status:''};render()}
-function peopleFilteredTable(){let rows=peopleFiltered();return '<div class="sub" style="margin-bottom:8px">표시 '+rows.length+'명 / 전체 '+db.people.length+'명</div>'+table(peopleHeaders(),rows.map(x=>[esc(x.name),esc(peopleCompany(x)),esc(x.start||'—'),esc(x.contract||'—'),n(x.rate)>0?w(x.rate):'미등록',tag(x.status||'재직'),b('개별 링크 복사',"staffLinkCopy('"+x.id+"')",true)+' '+b('미리보기',"staffLinkPreview('"+x.id+"')"),b('급여·전월 정산',"staffPayPreview('"+x.id+"')"),act('people',x)]))}
 const STAFF_CONTACTS_LOCAL_KEY='petstation_staff_contacts_local_v1';
-function staffContactsLocalCard(){
- if(db.demo)return '';
- let data;
- try{data=JSON.parse(localStorage.getItem(STAFF_CONTACTS_LOCAL_KEY)||'null')}catch{}
- const rows=data?.rows||[];
- const summary=data?esc(data.month)+' · '+rows.length+'명 · 이 브라우저에만 저장':'이 브라우저에 등록된 계좌번호와 연락처가 없습니다.';
- const list=rows.length?table(['직원','계좌번호','연락처'],rows.map(row=>[esc(row.name),esc(row.account||'—'),esc(row.phone||'—')])):'';
- return card('직원 계좌번호 · 연락처','<p class="sub" id="staffContactsLocalSummary">'+summary+'</p>'+list+
-  '<details><summary>이 브라우저에 자료 등록</summary><label for="staffContactsLocalFile">계좌번호·연락처 파일 (JSON)</label><input id="staffContactsLocalFile" type="file" accept="application/json,.json"> '+b('이 브라우저에 저장','staffContactsLocalImport()',true)+'</details>');
+function peopleFilteredTable(){
+ let local;
+ if(!db.demo){
+  try{local=JSON.parse(localStorage.getItem(STAFF_CONTACTS_LOCAL_KEY)||'null')}catch{}
+ }
+ const contacts=local?.rows||[];
+ const byName=new Map(contacts.map(contact=>[staffNorm(contact.name),contact]));
+ const nameCount=new Map();
+ for(const person of db.people){
+  const name=staffNorm(person.name);
+  nameCount.set(name,(nameCount.get(name)||0)+1);
+ }
+ const sourceRows=contacts.filter(contact=>nameCount.get(staffNorm(contact.name))!==1);
+ const sourceStatus=local?Number(local.month.slice(5))+'월 원본':'원본';
+ const contactCells=contact=>[esc(contact?.account||'—'),esc(contact?.phone||'—')];
+ const rows=peopleFiltered().map(x=>{
+  const name=staffNorm(x.name), contact=nameCount.get(name)===1?byName.get(name):null;
+  return [esc(x.name),...contactCells(contact),esc(peopleCompany(x)),esc(x.start||'—'),esc(x.contract||'—'),n(x.rate)>0?w(x.rate):'미등록',tag(x.status||'재직'),b('개별 링크 복사',"staffLinkCopy('"+x.id+"')",true)+' '+b('미리보기',"staffLinkPreview('"+x.id+"')"),b('급여·전월 정산',"staffPayPreview('"+x.id+"')"),act('people',x)];
+ });
+ if(!peopleFilters.company&&!peopleFilters.contract&&(!peopleFilters.status||peopleFilters.status===sourceStatus)){
+  for(const contact of sourceRows){
+   if(staffNorm(contact.name).includes(staffNorm(peopleFilters.name))){
+    rows.push([esc(contact.name),...contactCells(contact),'—','—','—','—',tag(sourceStatus),'—','—','—']);
+   }
+  }
+ }
+ return '<div class="sub" style="margin-bottom:8px">표시 '+rows.length+'명 / 전체 '+(db.people.length+sourceRows.length)+'명</div>'+table(peopleHeaders(sourceRows,sourceStatus),rows);
 }
 async function staffContactsLocalImport(){
  const file=$('staffContactsLocalFile')?.files[0];
@@ -149,7 +166,7 @@ async function staffContactsLocalImport(){
   message('이 브라우저에 직원 정보 '+rows.length+'명 저장 완료');
  }catch{message('직원 정보 파일 형식 또는 브라우저 저장 상태를 확인하세요.')}
 }
-views.people=()=>intro('직원 관리','직원 등록 · 소속 및 계약형태',add('people'))+staffContactsLocalCard()+'<div class="notice warning">이름만 필수입니다. 직원 달력 링크는 이름·소속·시급만 포함하며 해당 직원에게만 전달하세요. 확정 급여와 전월 정산 정보는 별도 개인급여 확인에서 복사합니다.</div>'+card('직원 목록','<div id="peopleFilteredTable">'+peopleFilteredTable()+'</div>',b('필터 초기화','peopleResetFilters()')+' '+b('CSV 내보내기',"exportCSV('people')"));
+views.people=()=>intro('직원 관리','직원 등록 · 소속 및 계약형태',add('people'))+'<div class="notice warning">이름만 필수입니다. 직원 달력 링크는 이름·소속·시급만 포함하며 해당 직원에게만 전달하세요. 확정 급여와 전월 정산 정보는 별도 개인급여 확인에서 복사합니다.</div>'+card('직원 목록','<div id="peopleFilteredTable">'+peopleFilteredTable()+'</div>'+(!db.demo?'<details><summary>이 브라우저에 자료 등록</summary><label for="staffContactsLocalFile">계좌번호·연락처 파일 (JSON)</label><input id="staffContactsLocalFile" type="file" accept="application/json,.json"> '+b('이 브라우저에 저장','staffContactsLocalImport()',true)+'</details>':''),b('필터 초기화','peopleResetFilters()')+' '+b('CSV 내보내기',"exportCSV('people')"));
 function cal(k){let d=new Date(mo+'-01T12:00:00'),days=new Date(d.getFullYear(),d.getMonth()+1,0).getDate(),a=['일','월','화','수','목','금','토'].map(x=>'<div class="weekday">'+x+'</div>');for(let i=0;i<d.getDay();i++)a.push('<div class="day"></div>');for(let i=1;i<=days;i++){let dt=mo+'-'+String(i).padStart(2,'0');a.push('<div class="day"><button onclick="edit(\''+k+'\',null,\''+dt+'\')">'+i+'</button>'+db[k].filter(x=>x.date===dt).map(x=>'<span class="event" onclick="edit(\''+k+'\',\''+x.id+'\')">'+esc(pn(x.person))+' '+esc(k==='work'?x.start+'~'+x.end:x.replacement?'→ '+pn(x.replacement):x.status)+'</span>').join('')+'</div>')}return '<div class="calendar">'+a.join('')+'</div>'}
 views.work=()=>intro('근무 일정','월간 근무표 · 근무시간 확인 및 승인',b('직원 제출 내역',"go('attendance')")+' '+add('work'))+card('근무 달력',cal('work'))+list('work',['일자','직원','매장','출근','퇴근','휴게(분)','시간','상태','관리'],db.work.filter(inMonth).map(x=>[esc(x.date),esc(pn(x.person)),esc(sn(x.store)),esc(x.start),esc(x.end),n(x.break),n(x.hours)+'h',tag(x.status),act('work',x)]));
 views.leave=()=>intro('연차 · 초과근무','연차 부여/사용 · 공휴일 근무 · 초과근무',add('leave'))+card('연차 누적 잔액',table(['직원','부여','사용','잔여'],db.people.map(p=>{let g=db.leave.filter(x=>x.person===p.id&&x.type==='연차 부여'&&x.status==='승인').reduce((a,r)=>a+n(r.days),0),u=db.leave.filter(x=>x.person===p.id&&x.type==='연차 사용'&&x.status==='승인').reduce((a,r)=>a+n(r.days),0);return [esc(p.name),g,u,g-u]})))+list('leave',['날짜','직원','구분','일수','시간','상태','비고','관리'],db.leave.filter(inMonth).map(x=>[esc(x.date),esc(pn(x.person)),esc(x.type),n(x.days),n(x.hours),tag(x.status),esc(x.notes),act('leave',x)]));
