@@ -188,6 +188,20 @@ function staffCalendarLink(id){
  const closedThroughs=[...new Set(db.payroll.filter(r=>r.person===id&&r.month<current&&['확정','지급완료'].includes(r.status)).map(r=>r.month))]
   .sort().slice(-12).map(month=>staffClosedThrough(id,month)).filter(Boolean);
  if(closedThroughs.length)params.set('closedThroughs',closedThroughs.join(','));
+ const cutoff=closedThroughs.find(date=>date.slice(0,7)===previous);
+ if(cutoff){
+  const days=new Date(Date.UTC(Number(current.slice(0,4)),Number(current.slice(5))-1,0)).getUTCDate();
+  const work=staffMonthWork(id,previous);
+  const minutes=Array.from({length:days},(_,i)=>{
+   const date=previous+'-'+String(i+1).padStart(2,'0');
+   const value=work.get(date)||0;
+   return date<=cutoff&&Number.isInteger(value)&&value>=0&&value<=1440?value:0;
+  });
+  if(minutes.some(Boolean)){
+   params.set('approvedMonth',previous);
+   params.set('approvedMinutes',minutes.map(value=>value.toString(36)).join('.'));
+  }
+ }
  if(paid){
   params.set('paidThrough',paid.through);
   params.set('paidWeekly',paid.weekly);
