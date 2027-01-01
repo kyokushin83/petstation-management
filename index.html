@@ -151,7 +151,41 @@ function reportZip(entries){const enc=new TextEncoder(),crcTable=Uint32Array.fro
 function buildReport(){const X='http://schemas.openxmlformats.org/spreadsheetml/2006/main',R='http://schemas.openxmlformats.org/officeDocument/2006/relationships',P='http://schemas.openxmlformats.org/package/2006/relationships',C='http://schemas.openxmlformats.org/package/2006/content-types',head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';let entries={...REPORT_DATA.files},month=Number(mo.slice(5)),sheets=[],rels=[],types=[],monthRows=db.sales.filter(r=>String(r.date).slice(0,7)===mo),seed=new Map(payhereAllRows().map(r=>[r.id,r]));
 const cash=m=>!['카드','간편결제','간편 결제'].includes(m);const num=n=>Number(n)||0;
 for(const t of REPORT_DATA.templates){let i=t.index,L=t.labels,detail=[],rr=monthRows.filter(r=>r.store===t.sid).sort((a,b)=>a.date.localeCompare(b.date)),ext=rr.reduce((a,r)=>a+num(r.external),0),adj=rr.reduce((a,r)=>a+num(r.adjust),0),expected=0;
-for(const r of rr){let old=seed.get(r.id),raw=REPORT_DATA.raw[t.sid][r.date+'|'+r.method];expected+=num(r.amount)-num(r.refund);if(old&&raw&&['store','date','method','amount','refund'].every(k=>old[k]===r[k])){detail.push(...raw);continue}let method=String(r.method||'일반 기타').replace(/^(일반|금액입력)\s+/,''),product=String(r.method).startsWith('금액입력')?'금액 입력':'ERP 집계';let date=Math.round((Date.parse(r.date+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000);for(const [kind,amount] of [['결제',num(r.amount)],['환불',-num(r.refund)]]){if(!amount)continue;let a={};for(const [label,v] of Object.entries({'구분':kind,'영업일':date,'결제일(환불)':date,'주문 상품':product,'결제 금액':amount,'결제 수단':method}))if(L[label])a[L[label]]=v;detail.push(a)}}
+for(const r of rr){
+ const old=seed.get(r.id), raw=REPORT_DATA.raw[t.sid]?.[r.date+'|'+r.method];
+ const paid=num(r.amount), refunded=num(r.refund), amountCol=L['결제 금액'], productCol=L['주문 상품'];
+ const matchesSource=old&&['store','date','method','amount','refund'].every(k=>old[k]===r[k]);
+ expected+=paid-refunded;
+ if(matchesSource&&raw){
+  let rawPaid=0, rawRefunded=0;
+  for(const row of raw){
+   const value=num(row[amountCol]);
+   rawPaid+=Math.max(0,value);
+   rawRefunded+=Math.max(0,-value);
+  }
+  if(rawPaid===paid&&rawRefunded===refunded){
+   detail.push(...raw.map(row=>{
+    const product=String(row[productCol]??'');
+    return product.startsWith('금액입력 ')?{...row,[productCol]:product.replace(/^금액입력 /,'금액 입력 ')}:row;
+   }));
+   continue;
+  }
+ }
+ const method=String(r.method||'일반 기타').replace(/^(일반|금액입력)\s+/,'');
+ const product=String(r.method).startsWith('금액입력')?'금액 입력':'ERP 집계';
+ const date=Math.round((Date.parse(r.date+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000);
+ for(const [kind,amount] of [['결제',paid],['환불',-refunded]]){
+  if(!amount)continue;
+  const row={};
+  const fields={'구분':kind,'영업일':date,'결제일(환불)':date,'주문 상품':product,'결제 금액':amount,'결제 수단':method};
+  if(matchesSource&&(!paid||!refunded)){
+   fields['공급가액']=old.supply;
+   fields['부가세']=old.vat;
+  }
+  for(const [label,value] of Object.entries(fields))if(L[label])row[L[label]]=value;
+  detail.push(row);
+ }
+}
 let cats=[0,0,0,0],rawTotal=0;for(const a of detail){let n=num(a[L['결제 금액']]),m=a[L['결제 수단']],isInput=String(a[L['주문 상품']]||'').startsWith('금액 입력');rawTotal+=n;cats[(isInput?2:0)+(cash(m)?1:0)]+=n}if(Math.abs(rawTotal-expected)>0.5)throw Error(t.tab+' 금액 검증 오류');
 let start=t.start,last=Math.max(start,start+detail.length-1),amount=L['결제 금액'],method=L['결제 수단'],prod=L['주문 상품'],sumRange=`$${amount}$${start}:$${amount}$${last}`,methRange=`$${method}$${start}:$${method}$${last}`,prodRange=`$${prod}$${start}:$${prod}$${last}`,base=reportColNum(amount)-5,c=Array.from({length:7},(_,j)=>reportCol(base+j)),over={},formula=(f,n)=>({f,n});
 for(let j=0;j<4;j++){let criteria=j>=2?'금액 입력*':'<>금액 입력*',prefix=`SUMIFS(${sumRange},${prodRange},"${criteria}",${methRange},`;let f=j%2===0?['카드','간편결제','간편 결제'].map(m=>prefix+`"${m}")`).join('+'):prefix+`"<>카드",${methRange},"<>간편결제",${methRange},"<>간편 결제")`;over[c[j]+'4']=formula(f,cats[j])}over[c[4]+'4']=ext;over[c[5]+'4']=adj;over[c[6]+'4']=formula(`SUM(${c[0]}4:${c[4]}4)-${c[5]}4`,rawTotal+ext-adj);over[c[5]+'5']=formula(`${c[6]}4`,rawTotal+ext-adj);over[c[5]+'6']=formula(`SUM(${sumRange})`,rawTotal);over[c[6]+'6']=formula(`IF(ABS(${c[5]}5-(${c[5]}6+${c[4]}4-${c[5]}4))<0.5,"이상없음","불일치")`,'이상없음');
