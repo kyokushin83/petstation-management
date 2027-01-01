@@ -143,7 +143,7 @@ const schemas={
 stores:[['name','매장명','text'],['mode','정산 유형','select',['미설정','직영','수수료 정산','고정 임대']],['rate','수수료율 (%)','number'],['min','최저/고정 수수료 (원)','number'],['target','목표 매출 (원)','number'],['notes','계약 조건 메모','text']],
 sales:[['date','영업일','date'],['store','매장','select',optsStore],['method','결제 유형','select',['일반 카드','일반 현금','금액입력 카드','금액입력 현금','계좌이체','기타']],['amount','결제금액 (원)','number'],['refund','환불 (원)','number'],['external','네이버 등 외부입금 (원)','number'],['adjust','별도 차감 (원)','number'],['transaction_id','거래번호','text']],
 expenses:[['date','일자','date'],['store','매장','select',optsStore],['category','비용 분류','select',['상품·재료 원가','광고비','관리비','임대료','공과금','소모품','수리비','화재보험','세무사 비용','기타']],['amount','지출액 (원)','number'],['vatType','부가세 구분','select',()=>[VAT_INCLUDED,VAT_EXCLUDED,VAT_UNKNOWN]],['notes','내용','text']],
-people:[['name','이름','text'],['company','소속 매장 (선택)','select',['','펫스테이션','아벤트']],['start','입사일 (선택)','date'],['weeklyBasis','주휴 주차 시작 기준','select',[{v:'standard',l:'기존 기준 (일~토)'},{v:'hire',l:'입사일부터 7일씩'}]],['contract','계약형태 (선택)','select',['','4대보험','고용산재','프리랜서']],['rate','시급 (선택)','number'],['status','상태','select',['재직','휴직','퇴사']]],
+people:[['name','이름','text'],['company','소속 매장 (선택)','select',['','펫스테이션','아벤트']],['start','입사일 (선택)','date'],['weeklyBasis','주휴 주차 시작 기준','select',[{v:'standard',l:'기존 기준 (일~토)'},{v:'hire',l:'입사일부터 7일씩'}]],['weeklyDisplay','직원 링크 주휴수당','select',[{v:'auto',l:'해당 주차만 표시'},{v:'off',l:'숨김'}]],['contract','계약형태 (선택)','select',['','4대보험','고용산재','프리랜서']],['rate','시급 (선택)','number'],['status','상태','select',['재직','휴직','퇴사']]],
 work:[['date','근무일','date'],['person','직원','select',optsPeople],['store','근무 매장','select',optsStore],['start','출근','time'],['end','퇴근','time'],['break','휴게시간 (분)','number'],['hours','실근무시간 (시간)','number'],['status','상태','select',['예정','신청','승인']]],
 leave:[['date','날짜','date'],['person','직원','select',optsPeople],['type','구분','select',['연차 부여','연차 사용','공휴일 근무','대체휴무','초과근무']],['days','일수','number'],['hours','시간','number'],['status','상태','select',['신청','승인','반려']],['notes','비고','text']],
 tasks:[['date','날짜','date'],['store','매장','select',optsStore],['person','담당자','select',optsPeople],['name','업무','text'],['status','상태','select',['예정','완료']]],
@@ -173,11 +173,13 @@ function staffCalendarLink(id){
  if(['퇴사','휴직'].includes(p.status)){message('재직 직원에게만 링크를 발급합니다.');return null}
  const draft=uuid();
  const params=new URLSearchParams({name,store:company,rate:String(n(p.rate)||0),id:p.id,draft});
+ if(p.weeklyDisplay==='off')params.set('weeklyDisplay','off');
  if(p.weeklyBasis==='hire'){
   params.set('week','hire');
   if(staffValidDate(p.start))params.set('hire',p.start);
  }
  const current=staffToday().slice(0,7),first=current+'-01',previous=staffPriorMonth(current);
+ params.set('entryMonth',current);
  const week=staffWeek(first,p);
  if(week&&week.start<first&&staffApprovedWorkMonths(id).has(previous)){
   const minutes=[...staffMonthWork(id,previous)].filter(([date])=>date>=week.start&&date<first).reduce((sum,[,value])=>sum+value,0);
@@ -1158,7 +1160,7 @@ views.privateStaff=()=>{if(db.demo)return intro('직원 개인정보 보관함',
 
 // Shared ERP data: independent public-write store, private attendance/vault stay local.
 const SHARED_ENDPOINT="https://script.google.com/macros/s/AKfycbw9FuiceGvPBwN7YCNon1AIZpHijqbTt79oH5-CU_l4IK5eem3plY3hNQ7KhffTcj0g/exec",SHARED_FIELDS=["version","stores","sales","expenses","people","payroll","closing","tasks","manualLabor","braviCash","braviExtras","braviSettings","clobeCostOverrides","leaseSettings","managementCatSplit","migrations","novBraviExtrasRecorded","novManagementFeesApplied","pppMixedVat","pppSettings","salonSettings","sourceSync","sourceSyncIssues","imported","importedNov"];
-const SHARED_PEOPLE_FIELDS=['id','name','store','company','type','rate','salary','fixedSalaryDefault','contract','status','start','end','workType','week','weeklyBasis','staff','employer','calendarSentMonths'];
+const SHARED_PEOPLE_FIELDS=['id','name','store','company','type','rate','salary','fixedSalaryDefault','contract','status','start','end','workType','week','weeklyBasis','weeklyDisplay','staff','employer','calendarSentMonths'];
 const SHARED_BACKUP='petstation-erp-shared-local-backup';
 let sharedRev=0,sharedLast='',sharedReady=false,sharedStarted=false,sharedBusy=false,sharedApplying=false,sharedDirty=false,sharedConflict=false,sharedEditedWhileLoading=false,sharedTimer=null;
 function sharedData(d){let o={};for(let k of SHARED_FIELDS)if(Object.prototype.hasOwnProperty.call(d,k))o[k]=d[k];if(Array.isArray(o.people))o.people=o.people.map(p=>Object.fromEntries(SHARED_PEOPLE_FIELDS.filter(k=>Object.prototype.hasOwnProperty.call(p,k)).map(k=>[k,p[k]])));o.demo=false;return o}
