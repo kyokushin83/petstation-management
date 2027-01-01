@@ -253,7 +253,7 @@ let peopleFilters={name:'',company:'',contract:'',status:''};
 function peopleCompany(p){return p.company||(p.store?staffStoreName(p.store):'미정')}
 function peopleFiltered(){return db.people.filter(p=>(!peopleFilters.name||staffNorm(p.name).includes(staffNorm(peopleFilters.name)))&&(!peopleFilters.company||peopleCompany(p)===peopleFilters.company)&&(!peopleFilters.contract||(p.contract||'미등록')===peopleFilters.contract)&&(!peopleFilters.status||(p.status||'재직')===peopleFilters.status))}
 function columnFilter(label,key,values,selected,handler){let opts=[...new Set([...values,selected].filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),'ko'));return '<select aria-label="'+esc(label)+' 필터" title="'+esc(label)+' 필터" onchange="'+handler+'(\''+key+'\',this.value)" style="background:transparent;border:0;font:inherit;color:inherit;padding:3px 2px;max-width:150px;min-width:65px;width:auto;cursor:pointer;outline-offset:2px;'+(selected?'font-weight:700;color:#16824d;':'')+'"><option value="">'+esc(label)+'</option>'+opts.map(x=>'<option value="'+esc(x)+'" '+(selected===x?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select>'}
-function peopleHeaders(sourceRows,sourceStatus){let f=(label,key,values)=>columnFilter(label,key,values,peopleFilters[key],'peopleSetFilter');return [f('이름','name',[...db.people,...sourceRows].map(p=>p.name)),'계좌번호','연락처',f('소속','company',['펫스테이션','아벤트',...db.people.map(peopleCompany)]),'입사일',f('계약형태','contract',['4대보험','고용산재','프리랜서','미등록']),'시급',f('상태','status',['재직','휴직','퇴사',...(sourceRows.length?[sourceStatus]:[])]),'직원 달력','전송완료','개인급여','관리']}
+function peopleHeaders(sourceRows,sourceStatus){let f=(label,key,values)=>columnFilter(label,key,values,peopleFilters[key],'peopleSetFilter');return [f('이름','name',[...db.people,...sourceRows].map(p=>p.name)),'계좌번호','연락처',f('소속','company',['펫스테이션','아벤트',...db.people.map(peopleCompany)]),'입사일',f('계약형태','contract',['4대보험','고용산재','프리랜서','미등록']),'시급',f('상태','status',['재직','휴직','퇴사',...(sourceRows.length?[sourceStatus]:[])]),'전송완료','직원 달력','개인급여','관리']}
 function peopleSetFilter(key,value){if(!Object.prototype.hasOwnProperty.call(peopleFilters,key))return;peopleFilters[key]=value;$('peopleFilteredTable').innerHTML=peopleFilteredTable()}
 function peopleResetFilters(){peopleFilters={name:'',company:'',contract:'',status:''};render()}
 const STAFF_CONTACTS_LOCAL_KEY='petstation_staff_contacts_local_v1';
@@ -288,7 +288,7 @@ function peopleFilteredTable(){
  const contactCells=contact=>[esc(contact?.account||'—'),esc(contact?.phone||'—')];
  const rows=peopleFiltered().map(x=>{
   const name=staffNorm(x.name), contact=nameCount.get(name)===1?byName.get(name):null;
-  return [esc(x.name),...contactCells(contact),esc(peopleCompany(x)),esc(x.start||'—'),esc(x.contract||'—'),n(x.rate)>0?w(x.rate):'미등록',tag(x.status||'재직'),b('개별 링크 복사',"staffLinkCopy('"+x.id+"')",true)+' '+b('미리보기',"staffLinkPreview('"+x.id+"')"),staffLinkSentCheckbox(x,mo),b('급여·전월 정산',"staffPayPreview('"+x.id+"')"),act('people',x)];
+  return [esc(x.name),...contactCells(contact),esc(peopleCompany(x)),esc(x.start||'—'),esc(x.contract||'—'),n(x.rate)>0?w(x.rate):'미등록',tag(x.status||'재직'),staffLinkSentCheckbox(x,mo),b('개별 링크 복사',"staffLinkCopy('"+x.id+"')",true)+' '+b('미리보기',"staffLinkPreview('"+x.id+"')"),b('급여·전월 정산',"staffPayPreview('"+x.id+"')"),act('people',x)];
  });
  if(!peopleFilters.company&&!peopleFilters.contract&&(!peopleFilters.status||peopleFilters.status===sourceStatus)){
   for(const contact of sourceRows){
