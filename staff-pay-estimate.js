@@ -12,7 +12,7 @@
     return new Date(Date.parse(date + 'T00:00:00Z') + days * dayMs).toISOString().slice(0, 10);
   }
 
-  function estimate({month,today,rate,basis,hireDate,minutes,previousMinutes,carryMinutes}) {
+  function estimate({month,today,rate,basis,hireDate,minutes,previousMinutes,carryMinutes,paidWeekEnds=[]}) {
     const first = month+'-01';
     const last = shift(shift(first,32).slice(0,7)+'-01',-1);
     const hasRate = Number.isFinite(rate) && rate>0;
@@ -25,7 +25,8 @@
 
     const firstWorkDay = byHire&&hireDate>first?hireDate:first;
     const day = new Date(firstWorkDay+'T00:00:00Z');
-    const offset = byHire?((day-Date.parse(hireDate+'T00:00:00Z'))/dayMs)%7:day.getUTCDay();
+    const offset = byHire?((day-Date.parse(hireDate+'T00:00:00Z'))/dayMs)%7:
+      basis==='anchor'&&validDate(hireDate)?(day.getUTCDay()-new Date(hireDate+'T00:00:00Z').getUTCDay()+7)%7:day.getUTCDay();
     const carryIsKnown = Number.isInteger(carryMinutes)&&carryMinutes>=0&&carryMinutes<=8640;
     const rows = [];
     let closedPay = 0;
@@ -41,15 +42,17 @@
           else complete=false;
         }
       }
-      const included=end<=last&&end<today&&complete&&hasRate;
+      const paid=paidWeekEnds.includes(end);
+      const included=!paid&&end<=last&&end<today&&complete&&hasRate;
       let status;
-      if(end>last)status='다음 달 주휴 검토';
+      if(paid)status='이전 급여에 반영';
+      else if(end>last)status='다음 달 주휴 검토';
       else if(!complete)status='전월 근무시간 확인 필요';
       else if(!hasRate)status='시급 미등록';
       else if(end>=today)status='주차 마감 전 · 합계 반영 대기';
       else if(work<900)status='입력 15시간 미만';
       else status='조건 충족 시 예상';
-      if(end<=last&&complete&&hasRate){
+      if(!paid&&end<=last&&complete&&hasRate){
         const unrounded=work>=900?Math.min(480,work/5)*rate/60:0;
         if(included){
           amount=Math.round(closedPay+unrounded)-Math.round(closedPay);
