@@ -252,7 +252,7 @@ function staffCalendarLink(id){
  }
  return STAFF_CALENDAR_URL+'?open='+draft+'#'+params.toString();
 }
-function staffLinkCopy(id){let url=staffCalendarLink(id);if(!url)return;if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).then(()=>message('직원 개별 달력 링크 복사 완료')).catch(()=>prompt('직원 전용 링크 (복사 후 해당 직원에게만 전달)',url));else prompt('직원 전용 링크 (복사 후 해당 직원에게만 전달)',url)}
+function staffLinkCopy(id){let url=staffCalendarLink(id);if(!url)return;if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).then(()=>message(pn(id)+' 님 근무 링크 복사 완료')).catch(()=>prompt('직원 전용 링크 (복사 후 해당 직원에게만 전달)',url));else prompt('직원 전용 링크 (복사 후 해당 직원에게만 전달)',url)}
 function staffLinkPreview(id){let url=staffCalendarLink(id);if(url)window.open(url,'_blank','noopener')}
 function staffPriorMonth(m){let t=new Date(m+'-01T00:00:00Z');t.setUTCMonth(t.getUTCMonth()-1);return t.toISOString().slice(0,7)}
 function staffPayText(id){
