@@ -82,7 +82,10 @@ function staffUniquePayroll(person,month){
 }
 function staffClosedThrough(person,month){
  const payroll=staffUniquePayroll(person,month);
- if(!payroll||!['확정','지급완료'].includes(payroll.status))return '';
+ if(!payroll)return '';
+ const attendanceCutoff=payroll.attendanceApprovedThrough;
+ if(staffValidDate(attendanceCutoff)&&attendanceCutoff.slice(0,7)===month)return attendanceCutoff;
+ if(!['확정','지급완료'].includes(payroll.status))return '';
  const saved=payroll.staffWorkThrough||staffPaymentRecord(payroll)?.through;
  if(staffValidDate(saved)&&saved.slice(0,7)===month)return saved;
  const unpaid=new Set((payroll.unpaidWork||[]).map(d=>d.date));
@@ -183,9 +186,21 @@ function staffCalendarLink(id){
    params.set('carryMinutes',String(minutes));
   }
  }
+ const recordedMonths=[...new Set(db.payroll.filter(r=>r.person===id&&r.month<current&&r.attendanceSnapshot?.length).map(r=>r.month))].sort().slice(-12);
+ const recorded=recordedMonths.flatMap(month=>{
+  if(!staffUniquePayroll(id,month))return [];
+  const work=staffMonthWork(id,month);
+  const days=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).getUTCDate();
+  const encoded=Array.from({length:days},(_,i)=>{
+   const value=work.get(month+'-'+String(i+1).padStart(2,'0'))||0;
+   return (Number.isInteger(value)&&value>=0&&value<=1440?value:0).toString(36);
+  }).join('.');
+  return [month+':'+encoded];
+ });
+ if(recorded.length)params.set('registeredWork',recorded.join(','));
  const rows=db.payroll.filter(r=>r.person===id&&r.month===previous);
  const paid=rows.length===1?staffPaymentRecord(rows[0]):null;
- const closedThroughs=[...new Set(db.payroll.filter(r=>r.person===id&&r.month<current&&['확정','지급완료'].includes(r.status)).map(r=>r.month))]
+ const closedThroughs=[...new Set(db.payroll.filter(r=>r.person===id&&r.month<current&&(r.attendanceApprovedThrough||['확정','지급완료'].includes(r.status))).map(r=>r.month))]
   .sort().slice(-12).map(month=>staffClosedThrough(id,month)).filter(Boolean);
  if(closedThroughs.length)params.set('closedThroughs',closedThroughs.join(','));
  const cutoff=closedThroughs.find(date=>date.slice(0,7)===previous);
@@ -897,7 +912,8 @@ function staffPreviousCalendar(group,month,payroll){
   saved?.weekly==='no'?'주휴수당 미포함':'확인된 주휴 인정기간 없음';
  const calendars=items.length?items.map(s=>(s.submittedAt?'<p class="sub">제출 '+esc(s.submittedAt)+'</p>':'')+staffCalendar(s,weeks)+staffFormWeekDetails(staffFormPayEstimate(s,person))).join(''):
   '<p class="sub">전월 근무 입력 기록이 없습니다.</p>'+(weeks.length?staffCalendar({month,days:[]},weeks):'');
- const cutoff=saved?'<p class="sub">급여에 포함된 근무: '+esc(saved.through)+'까지</p>':'';
+ const closed=person?staffClosedThrough(person.id,month):'';
+ const cutoff=(closed?'<p class="sub">근무 승인: '+esc(closed)+'까지</p>':'')+(saved?'<p class="sub">급여에 포함된 근무: '+esc(saved.through)+'까지</p>':'');
  const action=payroll&&['확정','지급완료'].includes(payroll.status)?b('직원용 지급 내역','staffPaymentEdit('+esc(JSON.stringify(payroll.id))+')'):'';
  return card(month+' 전월 근무 달력',cutoff+'<p class="sub">'+esc(captions)+'</p>'+calendars,(person?b('전월 근무 일괄 입력','staffImportWork('+esc(JSON.stringify(month))+','+esc(JSON.stringify(person.id))+')')+' ':'')+action);
 }
@@ -1010,7 +1026,7 @@ function staffUnpaidWorkEdit(id){
    if(!parts)return message('일자, 근무시간, 시급을 확인하세요.');
    const date=source.month+'-'+parts[1].padStart(2,'0'),minutes=Number(parts[2])*60+Number(parts[3]),rate=Number(parts[4]);
    if(!staffValidDate(date)||minutes<1||minutes>1440||!Number.isSafeInteger(rate)||rate<1||rate>100000000||rows.has(date))return message(date+' 날짜 또는 시간·시급을 확인하세요.');
-   if(original.has(date))return message(date+' 기존 근무와 중복됩니다.');
+   if(date<=staffClosedThrough(source.person,source.month)||original.has(date))return message(date+' 승인된 기간 또는 기존 근무와 중복됩니다.');
    rows.set(date,{date,minutes,rate});
   }
   source.unpaidWork=[...rows.values()].sort((a,b)=>a.date.localeCompare(b.date));
