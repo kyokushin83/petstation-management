@@ -673,56 +673,100 @@ function staffParseResponse(text){
   return {id,submittedAt,name,store,month,employeeId,days,minutes:days.reduce((total,day)=>total+day.minutes,0),status:'승인 대기'};
  });
 }
-let staffLiveResponses=[],staffLiveCheckedAt='',staffLivePayload=null,staffRequestRelay=null,staffPendingRequest=null;
+const STAFF_RELAY_ORIGIN='http://127.0.0.1:43121';
+const STAFF_RELAY_CACHE='petstation_staff_relay_snapshot_v1';
+let staffLiveResponses=[],staffLiveCheckedAt='',staffLivePayload=null,staffPendingRequest=null;
+let staffRelayWindow=null,staffRelayHandshake='',staffDirectRelay=false,staffRelayTimer=null,staffRefreshState='';
+function staffRefreshStatus(text){
+ staffRefreshState=text;
+ const status=$('staffRefreshStatus');
+ if(status)status.textContent=text;
+}
+function staffRelaySend(kind){
+ staffRelayWindow.postMessage({kind,handshake:staffRelayHandshake},STAFF_RELAY_ORIGIN);
+}
 function staffRequestSource(){
- if(!staffRequestRelay)return message('이 PC의 근무시간 연동 탭에서 운영 ERP를 먼저 여세요.');
- staffRequestRelay();
+ if(staffPendingRequest)return staffRefreshStatus('원본 갱신 처리 중');
+ if(staffRelayWindow&&!staffRelayWindow.closed&&!staffDirectRelay){
+  staffRefreshStatus('원본 갱신을 요청하는 중');
+  staffRelaySend('petstation-attendance-request');
+  return;
+ }
+ if(staffDirectRelay&&staffRelayWindow&&!staffRelayWindow.closed){
+  return staffRefreshStatus('이 PC의 연결을 확인하는 중');
+ }
+ staffRelayHandshake=Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
+ staffDirectRelay=true;
+ staffRelayWindow=window.open(STAFF_RELAY_ORIGIN+'/attendance-connect?connect='+staffRelayHandshake,'_blank','popup,width=420,height=260');
+ if(!staffRelayWindow)return staffRefreshStatus('연동 창이 차단됐습니다. Chrome의 팝업 차단 표시를 확인하세요.');
+ staffRefreshStatus('이 PC의 연결을 확인하는 중');
+ staffRelayTimer=setTimeout(()=>{
+  staffRelayWindow?.close();
+  staffRelayWindow=null;
+  staffRefreshStatus('이 PC의 연동에 연결하지 못했습니다.');
+ },8000);
+}
+function staffApplyLiveSnapshot({tsv,checkedAt},draw){
+ if(typeof tsv!=='string'||tsv.length>250000||typeof checkedAt!=='string')throw Error();
+ const checkedLabel=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'medium'}).format(new Date(checkedAt));
+ const changed=tsv!==staffLivePayload;
+ if(changed){
+  staffLiveResponses=tsv?staffParseResponse(tsv):[];
+  staffLivePayload=tsv;
+ }
+ staffLiveCheckedAt=checkedLabel;
+ if(draw&&changed&&page==='attendance'&&!$('modal')?.open)render();
+ else if(draw&&$('staffLiveCheckedAt'))$('staffLiveCheckedAt').textContent=checkedLabel;
 }
 function staffAttendanceRelay(){
- const relayOrigin='http://127.0.0.1:43121';
+ try{
+  const cache=JSON.parse(localStorage.getItem(STAFF_RELAY_CACHE)||'null');
+  if(cache)staffApplyLiveSnapshot(cache,false);
+ }catch{}
+ window.addEventListener('storage',event=>{
+  if(event.key===STAFF_RELAY_CACHE&&event.newValue){
+   try{staffApplyLiveSnapshot(JSON.parse(event.newValue),true)}catch{}
+  }
+ });
  const sessionKey='petstation_staff_relay_tab';
  const fragment=new URLSearchParams(location.hash.slice(1)).get('attendanceRelay');
- if(!window.opener)return;
  const handshake=fragment||sessionStorage.getItem(sessionKey);
- if(!/^[0-9a-f]{48}$/.test(handshake||''))return;
- if(fragment){
-  sessionStorage.setItem(sessionKey,handshake);
-  location.hash='';
+ if(window.opener&&/^[0-9a-f]{48}$/.test(handshake||'')){
+  staffRelayWindow=window.opener;
+  staffRelayHandshake=handshake;
+  if(fragment){sessionStorage.setItem(sessionKey,handshake);location.hash=''}
  }
- staffRequestRelay=()=>window.opener.postMessage({kind:'petstation-attendance-request',handshake},relayOrigin);
  window.addEventListener('message',event=>{
-  if(event.origin!==relayOrigin||event.source!==window.opener||event.data?.handshake!==handshake)return;
+  if(event.origin!==STAFF_RELAY_ORIGIN||event.source!==staffRelayWindow||event.data?.handshake!==staffRelayHandshake)return;
+  if(event.data.kind==='petstation-attendance-connected'&&staffDirectRelay){
+   clearTimeout(staffRelayTimer);
+   staffRelaySend('petstation-attendance-ready');
+   staffRelaySend('petstation-attendance-request');
+   return;
+  }
   if(event.data.kind==='petstation-attendance-requested'){
    staffPendingRequest=event.data.requestId;
-   message('원본 갱신을 요청했습니다.');
+   staffRefreshStatus('원본 갱신 요청 접수 · 처리 중');
    return;
   }
   if(event.data.kind==='petstation-attendance-request-failed'){
-   message('원본 갱신을 요청하지 못했습니다. 이 PC의 연동 상태를 확인하세요.');
+   staffRefreshStatus('원본 갱신 요청 실패 · 이 PC의 연결 상태를 확인하세요.');
+    if(staffDirectRelay){staffRelayWindow.close();staffRelayWindow=null}
    return;
   }
-  if(event.data.kind!=='petstation-attendance-data'||typeof event.data.tsv!=='string'||event.data.tsv.length>250000||
-     typeof event.data.checkedAt!=='string')return;
+  if(event.data.kind!=='petstation-attendance-data')return;
   try{
    const {tsv,checkedAt,requestId}=event.data;
-   const checkedLabel=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'medium'}).format(new Date(checkedAt));
-   if(tsv!==staffLivePayload){
-    staffLiveResponses=tsv?staffParseResponse(tsv):[];
-    staffLivePayload=tsv;
-    staffLiveCheckedAt=checkedLabel;
-    if(page==='attendance'&&!$('modal')?.open)render();
-   }else{
-    staffLiveCheckedAt=checkedLabel;
-    const label=$('staffLiveCheckedAt');
-    if(label)label.textContent=checkedLabel;
-   }
+   staffApplyLiveSnapshot({tsv,checkedAt},true);
+   try{localStorage.setItem(STAFF_RELAY_CACHE,JSON.stringify({tsv,checkedAt}))}catch{}
    if(staffPendingRequest&&requestId===staffPendingRequest){
     staffPendingRequest=null;
-    message('원본 갱신 완료 · 미승인 제출 '+staffLiveResponses.length+'건');
+    staffRefreshStatus('원본 갱신 완료 · 미승인 제출 '+staffLiveResponses.length+'건');
+    if(staffDirectRelay){staffRelayWindow.close();staffRelayWindow=null}
    }
-  }catch{message('연동된 제출 원본의 형식을 확인하세요.')}
+  }catch{staffRefreshStatus('연동된 제출 원본의 형식을 확인하세요.')}
  });
- window.opener.postMessage({kind:'petstation-attendance-ready',handshake},relayOrigin);
+ if(staffRelayWindow)staffRelaySend('petstation-attendance-ready');
 }
 function staffSourcePending(){
  const rows=new Map();
@@ -776,7 +820,7 @@ views.attendance=()=>{if(db.demo)return intro('직원 근무시간 승인','실�
  '<div class="cards">'+metric('근무·제출 직원',summary.length+'명','승인 완료 '+approved.length+'명')+metric('승인 대기',waiting.length+'명')+metric('승인 급여 입금 예정',w(expected),'미승인 제출 예상액 제외')+metric('확정 입금액',w(final))+'</div>'+
  card('이번 달 직원별 급여','<div id="staffFilteredTable">'+staffFilteredTable(summary)+'</div><div class="sub" style="margin-top:10px">미승인 제출의 예상액은 참고용이며 손익에 반영하지 않습니다. 주휴·보험·공제는 검토 후 확정합니다.</div>',b('필터 초기화','staffResetFilters()'))+'<div id="staffFilteredDetail">'+(chosen?staffDetail(chosen):'')+'</div>'+
  staffArchivePanel()+((ATTENDANCE_SOURCE.issues||[]).length?card('확인 필요','<div class="notice warning">'+ATTENDANCE_SOURCE.issues.map(x=>esc(typeof x==='string'?x:JSON.stringify(x))).join('<br>')+'</div>'):'')+
- '<div class="notice">원본 마지막 확인 <span id="staffLiveCheckedAt">'+esc(staffLiveCheckedAt||'이 PC 자동 연동 미 연결')+'</span> · 승인 후 급여 초안에 반영합니다. '+b('원본 시트','staffOpenApproval()')+' '+b('직원별 링크','staffOpenForm()')+'</div>'
+ '<div class="notice">원본 마지막 확인 <span id="staffLiveCheckedAt">'+esc(staffLiveCheckedAt||'이 PC 자동 연동 미 연결')+'</span> · 승인 후 급여 초안에 반영합니다. <strong id="staffRefreshStatus" role="status">'+esc(staffRefreshState)+'</strong> '+b('원본 시트','staffOpenApproval()')+' '+b('직원별 링크','staffOpenForm()')+'</div>'
 };
 
 function staffDayShift(d,offset){let t=new Date(d+'T00:00:00Z');t.setUTCDate(t.getUTCDate()+offset);return t.toISOString().slice(0,10)}
