@@ -168,7 +168,8 @@ function staffCalendarLink(id){
  const name=String(p.name||'').trim(),company=String(p.company||(p.store?staffStoreName(p.store):'')).trim();
  if(!name||!company){message('직원명과 소속을 먼저 등록하세요.');return null}
  if(['퇴사','휴직'].includes(p.status)){message('재직 직원에게만 링크를 발급합니다.');return null}
- const params=new URLSearchParams({name,store:company,rate:String(n(p.rate)||0),id:p.id});
+ const draft=uuid();
+ const params=new URLSearchParams({name,store:company,rate:String(n(p.rate)||0),id:p.id,draft});
  if(p.weeklyBasis==='hire'){
   params.set('week','hire');
   if(staffValidDate(p.start))params.set('hire',p.start);
@@ -192,7 +193,7 @@ function staffCalendarLink(id){
   params.set('paidWeekly',paid.weekly);
   if(paid.weeks?.length)params.set('paidWeeks',paid.weeks.join(','));
  }
- return STAFF_CALENDAR_URL+'#'+params.toString();
+ return STAFF_CALENDAR_URL+'?open='+draft+'#'+params.toString();
 }
 function staffLinkCopy(id){let url=staffCalendarLink(id);if(!url)return;if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).then(()=>message('직원 개별 달력 링크 복사 완료')).catch(()=>prompt('직원 전용 링크 (복사 후 해당 직원에게만 전달)',url));else prompt('직원 전용 링크 (복사 후 해당 직원에게만 전달)',url)}
 function staffLinkPreview(id){let url=staffCalendarLink(id);if(url)window.open(url,'_blank','noopener')}
